@@ -1,0 +1,11 @@
+This installation of MusicDownloader bundles a build of ffmpeg (https://ffmpeg.org),
+used to convert downloaded audio to MP3. ffmpeg is licensed under the GNU General
+Public License; the full license text is included alongside this file as
+ffmpeg-LICENSE.txt.
+
+ffmpeg is not modified in any way -- it is redistributed as an unmodified, separate
+executable (ffmpeg.exe) invoked as a subprocess by MusicDownloader.
+
+Source code for the exact ffmpeg build bundled here is publicly available from the
+build's publisher, Gyan Doshi: https://github.com/GyanD/codexffmpeg -- or from the
+upstream ffmpeg project itself: https://ffmpeg.org/download.html

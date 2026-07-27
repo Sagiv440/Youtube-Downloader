@@ -1,0 +1,69 @@
+#musicdownloader-widget {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 13px/1 "Roboto", Arial, sans-serif;
+}
+
+#musicdownloader-toggle {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: #cc0000;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: transform 0.25s ease, background 0.15s ease;
+}
+
+#musicdownloader-widget.expanded #musicdownloader-toggle {
+  transform: rotate(180deg);
+}
+
+#musicdownloader-toggle:hover {
+  background: #a30000;
+}
+
+#musicdownloader-add-button {
+  flex: none;
+  max-width: 0;
+  padding: 7px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-6px);
+  border: none;
+  border-radius: 16px;
+  background: #cc0000;
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: max-width 0.3s ease, opacity 0.2s ease, transform 0.3s ease, padding 0.3s ease;
+}
+
+#musicdownloader-widget.expanded #musicdownloader-add-button {
+  max-width: 240px;
+  padding: 7px 14px;
+  opacity: 1;
+  transform: translateX(0);
+}
+
+#musicdownloader-add-button:hover:not(:disabled) {
+  background: #a30000;
+}
+
+#musicdownloader-add-button:disabled {
+  cursor: default;
+  opacity: 0.8;
+}

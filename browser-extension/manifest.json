@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "MusicDownloader — Add to Queue",
+  "version": "1.0.0",
+  "description": "Adds a Download button to YouTube video pages and embedded players (even on other sites) that sends the video to the MusicDownloader desktop app.",
+  "icons": {
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8642/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*",
+        "https://music.youtube.com/*",
+        "https://www.youtube-nocookie.com/*"
+      ],
+      "all_frames": true,
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

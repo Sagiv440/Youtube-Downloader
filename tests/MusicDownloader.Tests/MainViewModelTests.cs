@@ -1,0 +1,353 @@
+using MusicDownloader.Models;
+using MusicDownloader.Tests.Fakes;
+using MusicDownloader.ViewModels;
+
+namespace MusicDownloader.Tests;
+
+public class MainViewModelTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    private static Song MakeSong(string id, string title = "Title", string artist = "Artist") =>
+        new(id, $"https://youtube.com/watch?v={id}", title, artist, TimeSpan.FromMinutes(3), null);
+
+    [Fact]
+    public Task LoadPlaylist_AppendsToExistingSongs_InsteadOfReplacing() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"), MakeSong("song2"));
+        playlists.AddPlaylist("urlB", "Album B", MakeSong("song3"));
+
+        var vm = new MainViewModel(playlists, new FakeDownloadService(), new FakeTrackMetadataService());
+
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        Assert.Equal(2, vm.Songs.Count);
+
+        vm.PlaylistUrl = "urlB";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        // Both loads' songs are present -- the second load appended rather than replacing the first.
+        Assert.Equal(3, vm.Songs.Count);
+        Assert.Equal(["song1", "song2", "song3"], vm.Songs.Select(s => s.Id));
+    });
+
+    [Fact]
+    public Task LoadPlaylist_DedupesById_AgainstTheWholeExistingList() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"), MakeSong("song2"));
+        // song2 reappears in a second, otherwise-different playlist (e.g. re-loading an overlapping playlist).
+        playlists.AddPlaylist("urlB", "Album B", MakeSong("song2"), MakeSong("song3"));
+
+        var vm = new MainViewModel(playlists, new FakeDownloadService(), new FakeTrackMetadataService());
+
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        vm.PlaylistUrl = "urlB";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        Assert.Equal(["song1", "song2", "song3"], vm.Songs.Select(s => s.Id));
+    });
+
+    [Fact]
+    public Task LoadPlaylist_AssignsAlbumPerLoad_NotSharedAcrossLoads() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        // Regression test: previously the album was tracked in a single field shared across loads, so
+        // loading playlist B while playlist A's songs were still around would mistag A's songs with B's
+        // album. Album is now stored per-song, assigned only to the batch that introduced it.
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        playlists.AddPlaylist("urlB", "Album B", MakeSong("song2"));
+
+        var vm = new MainViewModel(playlists, new FakeDownloadService(), new FakeTrackMetadataService());
+
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        vm.PlaylistUrl = "urlB";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        var song1 = vm.Songs.Single(s => s.Id == "song1");
+        var song2 = vm.Songs.Single(s => s.Id == "song2");
+        Assert.Equal("Album A", song1.Album);
+        Assert.Equal("Album B", song2.Album);
+    });
+
+    [Fact]
+    public Task LoadSingleVideo_SkipsAdd_WhenAlreadyInList() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        playlists.AddVideo("videoUrl", MakeSong("song1"));
+
+        var vm = new MainViewModel(playlists, new FakeDownloadService(), new FakeTrackMetadataService());
+
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        vm.PlaylistUrl = "videoUrl";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        Assert.Single(vm.Songs);
+        Assert.Equal("That video is already in the list.", vm.StatusMessage);
+    });
+
+    [Fact]
+    public Task DownloadAll_OnlyStartsEligibleSongs_AndIsSafeToInvokeRepeatedly() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"), MakeSong("song2"), MakeSong("song3"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+            // song3 is already completed (e.g. from a previous run) and must not be re-downloaded.
+            vm.Songs.Single(s => s.Id == "song3").Status = DownloadStatus.Completed;
+
+            var firstRun = vm.DownloadAllCommand.ExecuteAsync(null);
+            await Task.WhenAll(
+                downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song1"),
+                downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song2")).WaitAsync(Timeout);
+
+            Assert.Equal(2, downloads.ActiveCount);
+
+            // Clicking "Download All" again while song1/song2 are still downloading must not start them twice.
+            var secondRun = vm.DownloadAllCommand.ExecuteAsync(null);
+
+            downloads.Complete("https://youtube.com/watch?v=song1");
+            downloads.Complete("https://youtube.com/watch?v=song2");
+            await Task.WhenAll(firstRun, secondRun).WaitAsync(Timeout);
+
+            Assert.Equal(2, downloads.CompletedCalls.Count);
+            Assert.Equal(DownloadStatus.Completed, vm.Songs.Single(s => s.Id == "song1").Status);
+            Assert.Equal(DownloadStatus.Completed, vm.Songs.Single(s => s.Id == "song2").Status);
+            Assert.Equal(DownloadStatus.Completed, vm.Songs.Single(s => s.Id == "song3").Status);
+        });
+
+    [Fact]
+    public Task DownloadAll_LimitsConcurrencyToTwo() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist(
+            "urlA", "Album A", MakeSong("song1"), MakeSong("song2"), MakeSong("song3"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        var run = vm.DownloadAllCommand.ExecuteAsync(null);
+
+        await Task.WhenAll(
+            downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song1"),
+            downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song2")).WaitAsync(Timeout);
+
+        // Give a well-behaved implementation a moment to (incorrectly) start the third download, if it were
+        // going to; the semaphore should be holding it back.
+        var thirdStarted = downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song3");
+        var wonRace = await Task.WhenAny(thirdStarted, Task.Delay(TimeSpan.FromMilliseconds(200)));
+        Assert.NotSame(thirdStarted, wonRace);
+        Assert.Equal(2, downloads.ActiveCount);
+
+        downloads.Complete("https://youtube.com/watch?v=song1");
+        await thirdStarted.WaitAsync(Timeout);
+
+        downloads.Complete("https://youtube.com/watch?v=song2");
+        downloads.Complete("https://youtube.com/watch?v=song3");
+        await run.WaitAsync(Timeout);
+
+        Assert.Equal(2, downloads.MaxObservedConcurrency);
+        Assert.All(vm.Songs, s => Assert.Equal(DownloadStatus.Completed, s.Status));
+    });
+
+    [Fact]
+    public Task CancelDownload_StopsInFlightDownload_AndMarksItCancelled() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        var run = vm.DownloadSongCommand.ExecuteAsync(song);
+        await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+
+        Assert.True(vm.CancelDownloadCommand.CanExecute(song));
+        vm.CancelDownloadCommand.Execute(song);
+
+        await run.WaitAsync(Timeout);
+
+        Assert.Equal(DownloadStatus.Cancelled, song.Status);
+        Assert.Null(song.DownloadCts);
+        Assert.True(vm.DownloadSongCommand.CanExecute(song));
+    });
+
+    [Fact]
+    public Task RemoveSong_RemovesFromCollection_AndCancelsAnyActiveDownload() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+
+            vm.RemoveSongCommand.Execute(song);
+            Assert.Empty(vm.Songs);
+
+            await run.WaitAsync(Timeout);
+            Assert.Equal(DownloadStatus.Cancelled, song.Status);
+        });
+
+    [Fact]
+    public Task DownloadSong_OnFailure_SetsFailedStatusAndBecomesRetryable() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+        downloads.UrlsThatShouldFail.Add("https://youtube.com/watch?v=song1");
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        await vm.DownloadSongCommand.ExecuteAsync(song).WaitAsync(Timeout);
+
+        Assert.Equal(DownloadStatus.Failed, song.Status);
+        Assert.Equal("simulated failure", song.ErrorMessage);
+        Assert.True(song.CanDownload);
+        Assert.True(vm.DownloadSongCommand.CanExecute(song));
+    });
+
+    [Fact]
+    public Task Download_UsesMetadataLookupMatch_ToOverrideAlbumAndCoverArtAndSetGenre() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1", title: "Song Title", artist: "Some Artist"));
+            var downloads = new FakeDownloadService();
+            var trackMetadata = new FakeTrackMetadataService();
+            var coverArt = new byte[] { 1, 2, 3 };
+            trackMetadata.AddMatch(
+                "Some Artist", "Song Title", new TrackMetadataResult("Real Album", "Pop", coverArt));
+
+            var vm = new MainViewModel(playlists, downloads, trackMetadata);
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            var metadata = downloads.CompletedCalls.Single().Metadata;
+            Assert.Equal("Real Album", metadata.Album);
+            Assert.Equal("Pop", metadata.Genre);
+            Assert.Equal(coverArt, metadata.CoverArt);
+        });
+
+    [Fact]
+    public Task Download_FallsBackToYouTubeDerivedMetadata_WhenLookupHasNoMatch() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1", title: "Song Title", artist: "Some Artist"));
+            var downloads = new FakeDownloadService();
+            // Unconfigured fake -- no match added, matching the common case of a video with no
+            // TheAudioDB entry at all.
+            var trackMetadata = new FakeTrackMetadataService();
+
+            var vm = new MainViewModel(playlists, downloads, trackMetadata);
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            var metadata = downloads.CompletedCalls.Single().Metadata;
+            Assert.Equal("Album A", metadata.Album);
+            Assert.Null(metadata.CoverArt);
+            Assert.Null(metadata.Genre);
+        });
+
+    [Fact]
+    public Task Download_DoesNotClobberFallbackAlbumWithBlankStringFromMatch() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            // Regression guard for the audit's empty-string-vs-null fix: TheAudioDB can return ""
+            // (not null) for a track with no known album, and that must not overwrite a perfectly
+            // good YouTube-derived Album fallback with a blank tag.
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1", title: "Song Title", artist: "Some Artist"));
+            var downloads = new FakeDownloadService();
+            var trackMetadata = new FakeTrackMetadataService();
+            trackMetadata.AddMatch("Some Artist", "Song Title", new TrackMetadataResult("", "", null));
+
+            var vm = new MainViewModel(playlists, downloads, trackMetadata);
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            var metadata = downloads.CompletedCalls.Single().Metadata;
+            Assert.Equal("Album A", metadata.Album);
+            Assert.Null(metadata.CoverArt);
+        });
+
+    [Fact]
+    public Task SongCommands_CanExecute_ReflectsSongState() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        // Pending: can download and remove, cannot cancel.
+        Assert.True(vm.DownloadSongCommand.CanExecute(song));
+        Assert.False(vm.CancelDownloadCommand.CanExecute(song));
+        Assert.True(vm.RemoveSongCommand.CanExecute(song));
+
+        var run = vm.DownloadSongCommand.ExecuteAsync(song);
+        await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+
+        // Downloading: cannot download again or be removed, but can be cancelled.
+        Assert.False(vm.DownloadSongCommand.CanExecute(song));
+        Assert.True(vm.CancelDownloadCommand.CanExecute(song));
+        Assert.False(vm.RemoveSongCommand.CanExecute(song));
+
+        downloads.Complete(song.Url);
+        await run.WaitAsync(Timeout);
+
+        // Completed: cannot download again, cannot cancel, can be removed.
+        Assert.False(vm.DownloadSongCommand.CanExecute(song));
+        Assert.False(vm.CancelDownloadCommand.CanExecute(song));
+        Assert.True(vm.RemoveSongCommand.CanExecute(song));
+    });
+}

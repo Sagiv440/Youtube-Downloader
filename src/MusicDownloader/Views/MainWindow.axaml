@@ -1,0 +1,134 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:MusicDownloader.ViewModels"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="820" d:DesignHeight="600"
+        x:Class="MusicDownloader.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        x:Name="RootWindow"
+        Icon="/Assets/play.ico"
+        Title="Youtube Music Downloader"
+        Width="820" Height="600">
+
+    <Design.DataContext>
+        <vm:MainViewModel />
+    </Design.DataContext>
+
+    <Grid RowDefinitions="Auto,*,Auto" Margin="16" ColumnDefinitions="*">
+
+        <!-- URL input bar -->
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+            <TextBox Grid.Column="0"
+                     Text="{Binding PlaylistUrl}"
+                     PlaceholderText="Paste a YouTube Music playlist or video URL…"
+                     VerticalContentAlignment="Center"
+                     Margin="0,0,8,0" />
+            <Button Grid.Column="1"
+                    Content="Load"
+                    IsDefault="True"
+                    Command="{Binding LoadPlaylistCommand}" />
+        </Grid>
+
+        <!-- Song list -->
+        <Border Grid.Row="1"
+                BorderBrush="{DynamicResource SystemBaseLowColor}"
+                BorderThickness="1"
+                CornerRadius="4">
+            <Grid>
+                <TextBlock Text="No songs loaded yet."
+                           IsVisible="{Binding !HasSongs}"
+                           HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Foreground="Gray" />
+
+                <ScrollViewer>
+                    <ItemsControl ItemsSource="{Binding Songs}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="vm:SongViewModel">
+                                <Grid ColumnDefinitions="64,*,Auto,Auto" Margin="8" >
+                                    <Border Grid.Column="0"
+                                            Width="56" Height="56"
+                                            CornerRadius="4"
+                                            ClipToBounds="True"
+                                            Background="#22808080"
+                                            VerticalAlignment="Center">
+                                        <Image Source="{Binding Thumbnail}"
+                                               Stretch="UniformToFill"
+                                               Width="56" Height="56" />
+                                    </Border>
+
+                                    <StackPanel Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                Margin="12,0"
+                                                Spacing="2">
+                                        <TextBlock Text="{Binding Title}"
+                                                   FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <TextBlock FontSize="12" Foreground="Gray">
+                                            <Run Text="{Binding Artist}" />
+                                            <Run Text=" • " />
+                                            <Run Text="{Binding LengthDisplay}" />
+                                            <Run Text=" • " />
+                                            <Run Text="{Binding PublishDateDisplay}" />
+                                        </TextBlock>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2"
+                                                VerticalAlignment="Center"
+                                                MinWidth="110">
+                                        <TextBlock Text="{Binding StatusDisplay}"
+                                                   FontSize="12"
+                                                   HorizontalAlignment="Right"
+                                                   TextWrapping="Wrap" />
+                                        <ProgressBar Minimum="0" Maximum="1"
+                                                     Value="{Binding Progress}"
+                                                     Height="4" Margin="0,4,0,0" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="3"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center"
+                                                Spacing="4"
+                                                Margin="8,0,0,0"
+                                                x:CompileBindings="False">
+                                        <Button Content="Download"
+                                                IsVisible="{Binding CanDownload}"
+                                                Command="{Binding #RootWindow.DataContext.DownloadSongCommand}"
+                                                CommandParameter="{Binding}"
+                                                FontSize="12" Padding="8,4" />
+                                        <Button Content="Cancel"
+                                                IsVisible="{Binding IsActive}"
+                                                Command="{Binding #RootWindow.DataContext.CancelDownloadCommand}"
+                                                CommandParameter="{Binding}"
+                                                FontSize="12" Padding="8,4" />
+                                        <Button Content="Remove"
+                                                IsVisible="{Binding !IsActive}"
+                                                Command="{Binding #RootWindow.DataContext.RemoveSongCommand}"
+                                                CommandParameter="{Binding}"
+                                                FontSize="12" Padding="8,4" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+
+        <!-- Bottom bar -->
+        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding StatusMessage}"
+                       VerticalAlignment="Center"
+                       TextWrapping="Wrap"
+                       Foreground="Gray" />
+            <Button Grid.Column="1"
+                    Content="Download All"
+                    Command="{Binding DownloadAllCommand}"
+                    Padding="20,8" />
+        </Grid>
+
+    </Grid>
+
+</Window>

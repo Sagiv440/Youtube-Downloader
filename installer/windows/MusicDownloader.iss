@@ -1,0 +1,61 @@
+; Inno Setup script for MusicDownloader.
+; Compile with the Inno Setup Compiler (ISCC.exe): https://jrsoftware.org/isdl.php
+; Expects a self-contained single-file win-x64 publish to already exist at ..\..\publish\win-x64,
+; and a bundled ffmpeg.exe (+ LICENSE) to already exist at .\ffmpeg\ -- build.ps1 produces both in
+; one step (downloading the ffmpeg build the first time it's run).
+
+#define MyAppName "MusicDownloader"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+#define MyAppPublisher "Sagiv Reuben"
+#define MyAppExeName "MusicDownloader.exe"
+#define MyAppIcon "..\..\src\MusicDownloader\Assets\play.ico"
+#define PublishDir "..\..\publish\win-x64"
+#define FfmpegDir "ffmpeg"
+
+[Setup]
+AppId={{4A6C1F2E-6C9B-4C8A-9B2E-7B1D6E9F3C21}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\{#MyAppName}
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+UninstallDisplayIcon={app}\{#MyAppExeName}
+OutputDir=output
+OutputBaseFilename=MusicDownloaderSetup-{#MyAppVersion}
+SetupIconFile={#MyAppIcon}
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+; Lets a non-admin choose a per-user install instead of requiring elevation.
+PrivilegesRequiredOverridesAllowed=dialog
+; Use "x64" instead of "x64compatible" if compiling with Inno Setup older than 6.3.
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+; Excludes *.pdb: DebugType=none (see build.ps1) suppresses pdb generation for our own assembly, but
+; libSkiaSharp/libHarfBuzzSharp ship their own pdbs as NuGet content -- ~100 MB combined of debug
+; symbols nobody but us would ever use, excluded here rather than fighting publish flags for them.
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Bundled so users don't have to separately install ffmpeg -- DownloadService looks for ffmpeg.exe
+; next to MusicDownloader.exe before falling back to PATH (see ResolveFfmpegPath in DownloadService.cs).
+Source: "{#FfmpegDir}\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#FfmpegDir}\LICENSE"; DestDir: "{app}"; DestName: "ffmpeg-LICENSE.txt"; Flags: ignoreversion
+Source: "FFMPEG-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent

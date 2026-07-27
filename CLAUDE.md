@@ -1,0 +1,152 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A desktop app (Avalonia UI, .NET 10, MVVM) that takes a YouTube Music playlist or single-video URL, lists the songs
+(thumbnail, title, artist, length, publish date), and downloads them as mp3 files with embedded ID3 tags (title,
+artist, album, genre, cover art — album/genre/art are looked up from TheAudioDB.com when a confident match exists,
+falling back to YouTube-derived guesses otherwise). Loading is additive — pasting another URL appends to the
+existing list rather than replacing it, so multiple playlists/videos can coexist in one queue.
+
+## Commands
+
+Build and run the app:
+```
+dotnet build src/MusicDownloader/MusicDownloader.csproj
+dotnet run --project src/MusicDownloader
+```
+
+Run tests:
+```
+dotnet test tests/MusicDownloader.Tests
+```
+Run a single test: `dotnet test tests/MusicDownloader.Tests --filter FullyQualifiedName~SongFileNamingTests`
+
+Requires `ffmpeg` installed and on `PATH` (used to convert downloaded audio to mp3). Not bundled for `dotnet run`/
+`dotnet build`, Linux, or the raw `publish/win-x64` output — only the Windows installer (see below) bundles it.
+
+### Environment quirk
+
+Both csproj files set `AllowMissingPrunePackageData=true` and `UseAppHost=false`. Without these, `dotnet restore`
+fails on this SDK/runtime combination (SDK 10.0.110 paired with runtime 10.0.10) with `NETSDK1226` and an apphost
+`NU1101` resolution error. Keep these properties when editing the csproj files or restore will break again.
+
+### Windows installer
+
+`installer/windows/` builds a `setup.exe` for Windows via Inno Setup. Run `installer/windows/build.ps1` on Windows
+(requires the .NET SDK and the Inno Setup Compiler — https://jrsoftware.org/isdl.php — either on `PATH` or at its
+default install location); it publishes a self-contained single-file win-x64 build to `publish/win-x64` and feeds
+it to `MusicDownloader.iss`, which installs to Program Files (or per-user without elevation, via the installer's
+own privilege prompt), adds a Start Menu group, an optional desktop shortcut, and an uninstaller.
+
+Unlike every other distribution path, this installer bundles ffmpeg so end users don't have to install it
+separately: `build.ps1` downloads gyan.dev's "essentials" Windows build the first time it's run, caching it (plus
+its LICENSE) under `installer/windows/ffmpeg/` (gitignored, like `publish/` — delete the folder to pull a newer
+ffmpeg later) since the extracted folder name is version-specific and the script locates `ffmpeg.exe`/`LICENSE` by
+searching rather than assuming a fixed path. `MusicDownloader.iss` installs `ffmpeg.exe` directly alongside
+`MusicDownloader.exe`, and `DownloadService.ResolveFfmpegPath` prefers a copy sitting next to the running exe over
+one on `PATH` — so the bundled installer just works, while dev/Linux/raw-zip builds fall back to `PATH` exactly as
+before. ffmpeg is GPL-licensed; the installer also carries `ffmpeg-LICENSE.txt` and a checked-in
+`FFMPEG-NOTICE.txt` (pointing at the upstream/build source) into `{app}` to satisfy redistribution requirements —
+`build.ps1` deliberately fails the build rather than bundling ffmpeg without a LICENSE file if one somehow isn't in
+the downloaded archive.
+
+## Architecture
+
+- **Services/IPlaylistService, PlaylistService** — wraps `YoutubeExplode` to enumerate a playlist's videos (title,
+  artist, duration, thumbnail come from the flat playlist listing), fetch a single video (for the single-video URL
+  path), fetch a video's upload date, and fetch a playlist's title (used as the mp3 Album tag). `IsPlaylistUrl` /
+  `IsVideoUrl` are thin wrappers around YoutubeExplode's `PlaylistId.TryParse` / `VideoId.TryParse`, used by
+  `MainViewModel` to decide which load path a pasted URL takes. Interface exists so tests can substitute a fake
+  instead of hitting the network.
+- **Services/IDownloadService, DownloadService** — resolves the best audio-only stream for a video via
+  `YoutubeExplode` (retrying on `VideoUnavailableException`, since YouTube's bot-detection layer intermittently
+  reports available videos as unavailable), downloads it, shells out to `ffmpeg` to convert it to mp3, then writes
+  ID3 tags (title/artist/album/cover art) via TagLibSharp. Downloads can run concurrently (see below), so working
+  files are named with a per-call GUID suffix and the public `{name}.mp3` is only materialized via an atomic
+  `File.Move` once conversion and tagging both succeed — never written to directly, so a crash or cancellation mid-
+  conversion can't leave a corrupt or half-written file at the public path. Both the ffmpeg invocation (`-f mp3`)
+  and the TagLib call (`"taglib/mp3"` mimetype override) explicitly force the mp3 format rather than inferring it
+  from the working path's extension — the working path ends in `.tmp`, which neither ffmpeg nor TagLib recognize by
+  extension alone. Cancellation kills the ffmpeg child process (`Kill(entireProcessTree: true)`) and cleans up any
+  partial output rather than leaving a zombie process or corrupt file. `ResolveFfmpegPath` prefers an `ffmpeg(.exe)`
+  sitting next to the running executable over one on `PATH` — the Windows installer bundles ffmpeg there (see
+  below); everywhere else nothing is bundled, so it falls through to `PATH` unchanged.
+- **Services/SongFileNaming** — pure function that builds the output file name, deliberately kept separate from
+  `DownloadService` so it stays unit-testable without touching the network or ffmpeg. Official YouTube music video
+  titles usually already contain the artist name, so it only prefixes the artist when the title doesn't already
+  contain it (avoids "Artist - Artist - Song.mp3").
+- **Services/SongTitleCleaner** — pure function that strips a leading "{artist} - " prefix and repeatedly strips
+  trailing "(...)"/"[...]" qualifiers (e.g. "(Official Video)", "[4K Remaster]") from a YouTube title, with a guard
+  that returns the original title if stripping would leave it blank. Exists because TheAudioDB's search (see below)
+  is exact-match, not fuzzy — verified live that searching with "(Official Video)" still in the title returns zero
+  results.
+- **Services/ITrackMetadataService, TrackMetadataService** — looks up real Album/Genre/cover art from TheAudioDB.com's
+  free public API (`searchtrack.php`, shared test key `"123"`, no signup needed — 30 req/min, which is fine for a
+  single-user desktop app). YouTube has no genuine genre or album data for a video; this is the only source of
+  actually-correct (rather than best-guess) tags. Called lazily per-song right before each download, not during
+  playlist load, so API calls are only spent on songs actually downloaded. Returns null on no match (common for
+  non-mainstream tracks) rather than throwing, and the artist/track params are cleaned via `SongTitleCleaner` and
+  `Uri.EscapeDataString`-encoded before the request.
+- **ViewModels/MainViewModel.BuildMetadataAsync** — called from `DownloadOneAsync` right before
+  `IDownloadService.DownloadAsMp3Async`. Starts from the YouTube-derived fallbacks (playlist-name Album, video-frame
+  thumbnail as cover art, no genre), then calls `ITrackMetadataService.LookupAsync` in a try/catch (best-effort, same
+  pattern as every other enrichment call in this file) and overrides Album/CoverArt only when the match's value is
+  actually non-blank — TheAudioDB returns `""` rather than omitting the field for tracks with no known album, so a
+  plain null-check isn't enough; check for blank/empty explicitly or a real fallback silently gets clobbered with
+  nothing. Genre has no fallback (YouTube never had one) so it's taken from the match unconditionally.
+- **ViewModels/MainViewModel** — orchestrates load and download. Takes `IPlaylistService`/`IDownloadService`/
+  `ITrackMetadataService` via a constructor (a parameterless ctor wires up the real implementations for the app;
+  tests inject fakes). Loading is
+  additive: `LoadPlaylistAsync` dispatches to `LoadFromPlaylistAsync` or `LoadSingleVideoAsync` based on the URL
+  shape, appends to `Songs` rather than clearing it, and dedupes by song ID against the *whole* list (not just the
+  new batch). A playlist's title is fetched once per load and assigned only to the songs added in that call (each
+  `SongViewModel` carries its own `Album`) — this is deliberate: an earlier version used one shared field for the
+  album, which caused songs from a playlist still downloading in the background to get mistagged if a second
+  playlist was loaded before the first finished. Downloads are per-song (`DownloadOneAsync`), funnels both
+  `DownloadAllCommand` (starts every `Pending`/`Failed`/`Cancelled` song) and the per-row `DownloadSongCommand`
+  through a shared `SemaphoreSlim(2)` so overlapping downloads stay bounded instead of hammering YouTube.
+  `CancelDownloadCommand` cancels one song's `CancellationTokenSource` without touching the others.
+- **ViewModels/SongViewModel** — per-row state (thumbnail bitmap, download status/progress, per-song `Album` and
+  `DownloadCts`). Exposes computed display strings (`LengthDisplay`, `PublishDateDisplay`, `StatusDisplay`) and
+  computed booleans (`CanDownload`, `IsActive`) that drive which of the Download/Cancel/Remove buttons a row shows;
+  all are re-raised via the CommunityToolkit `On<Prop>Changed` partial-method hooks whenever their underlying source
+  property changes.
+- Uses CommunityToolkit.Mvvm source generators (`[ObservableProperty]` on partial properties, `[RelayCommand]`,
+  including parameterized `[RelayCommand]`s taking a `SongViewModel`) — don't hand-write backing fields or
+  `INotifyPropertyChanged` boilerplate that the generator already produces.
+- **Views/MainWindow.axaml** — per-row Download/Cancel/Remove buttons bind to `MainViewModel` commands from inside
+  the `ItemsControl`'s `SongViewModel`-typed `DataTemplate` via `#RootWindow.DataContext.<Command>` with
+  `x:CompileBindings="False"` on that button `StackPanel` — compiled bindings can't statically resolve through
+  `DataContext` (typed `object`), so that one subtree falls back to classic/reflection binding.
+- Tests that touch `MainViewModel` need `Avalonia.Headless` (see `tests/MusicDownloader.Tests/TestAppBuilder.cs` /
+  `AvaloniaTestHelper.cs`) because `MainViewModel` posts to `Dispatcher.UIThread` for thumbnail/upload-date/progress
+  updates, which deadlocks under a plain xUnit `[Fact]` with no Avalonia app pumping the dispatcher.
+- **Services/LocalApiServer** — loopback-only `HttpListener` (`127.0.0.1:8642`) started from `App.axaml.cs` after
+  `MainViewModel` is constructed. `POST /add` with `{"url": "..."}` calls `MainViewModel.AddFromExternalUrlAsync`,
+  which is how `browser-extension/` (a separate Chrome extension, not part of the .NET solution) hands off a video
+  URL without needing filesystem or process-launch access from the browser. `AddFromExternalUrlAsync` explicitly
+  dispatches onto `Dispatcher.UIThread` and double-awaits (`await Dispatcher.UIThread.InvokeAsync<Task>(...)` then
+  `await task`) rather than passing an async lambda directly to `InvokeAsync` — Avalonia's `InvokeAsync` resolves an
+  async lambda to its `Action`-based overload, silently discarding the inner `Task` and returning as soon as the
+  dispatch begins rather than when the work finishes; verified this the hard way, don't revert it. The HTTP response
+  always reports success once the app accepts the URL, even if it turns out to be a duplicate already in the list —
+  same no-op-on-duplicate behavior as pasting a URL into the app's own box, not treated as an error.
+
+## Release workflow
+
+Every new feature must go through this pipeline before it is considered done or released:
+
+1. Implement the feature.
+2. Run the `code_auditer` subagent to audit the changed code (correctness, security, robustness, consistency) and
+   fix any issues it finds.
+3. Run the `code_tester` subagent to add missing tests and run the full test suite. The feature is not release-ready
+   until this passes.
+
+Do not skip straight from implementation to "done" — always route through code_auditer then code_tester first.
+
+Note: these are project-level subagents defined in `.claude/agents/`. A Claude Code session only discovers
+`.claude/agents/*.md` files that existed when it started — if they were added mid-session they won't show up in that
+session's available agent list. Start a new session to pick up newly added or changed agent definitions.
