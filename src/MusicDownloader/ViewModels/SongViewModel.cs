@@ -37,6 +37,11 @@ public partial class SongViewModel : ViewModelBase
     // Album tag for this song, resolved from whichever playlist load added it (null for single videos).
     public string? Album { get; set; }
 
+    // Whether this song downloads as audio (mp3) or video (mp4); seeded from the Load-button dropdown
+    // at load time (see MainViewModel), but changeable per-row afterward via the row's own dropdown.
+    [ObservableProperty]
+    public partial DownloadMode DownloadMode { get; set; } = DownloadMode.Audio;
+
     // Set while a download for this song is in flight; used by the Cancel button.
     public CancellationTokenSource? DownloadCts { get; set; }
 
@@ -57,16 +62,26 @@ public partial class SongViewModel : ViewModelBase
         ? d.ToString("yyyy-MM-dd")
         : "—";
 
+    // DownloadService reports conversion progress (once ffmpeg's own encoded-time output is parseable
+    // against a known song duration) as 1 + fraction, i.e. values beyond the 0-1 download range — so
+    // the Converting state isn't always frozen at a flat "Converting…" indistinguishable from a hang.
+    // When duration is unknown Progress just stays pinned at 1 and this falls back to the flat text.
     public string StatusDisplay => Status switch
     {
         DownloadStatus.Pending => "",
         DownloadStatus.Downloading => $"Downloading… {Progress:P0}",
-        DownloadStatus.Converting => "Converting…",
+        DownloadStatus.Converting => Progress > 1 ? $"Converting… {ConvertProgress:P0}" : "Converting…",
         DownloadStatus.Completed => "Done",
         DownloadStatus.Failed => $"Failed: {ErrorMessage}",
         DownloadStatus.Cancelled => "Cancelled",
         _ => "",
     };
+
+    // What the progress bar should show: the raw 0-1 download fraction while downloading, or the 0-1
+    // conversion fraction (Progress minus the 1.0 baseline) once converting — see StatusDisplay above.
+    public double BarValue => Status == DownloadStatus.Converting ? ConvertProgress : Math.Clamp(Progress, 0, 1);
+
+    private double ConvertProgress => Math.Clamp(Progress - 1, 0, 1);
 
     public bool CanDownload => Status is DownloadStatus.Pending or DownloadStatus.Failed or DownloadStatus.Cancelled;
 
@@ -81,9 +96,14 @@ public partial class SongViewModel : ViewModelBase
         OnPropertyChanged(nameof(StatusDisplay));
         OnPropertyChanged(nameof(CanDownload));
         OnPropertyChanged(nameof(IsActive));
+        OnPropertyChanged(nameof(BarValue));
     }
 
-    partial void OnProgressChanged(double value) => OnPropertyChanged(nameof(StatusDisplay));
+    partial void OnProgressChanged(double value)
+    {
+        OnPropertyChanged(nameof(StatusDisplay));
+        OnPropertyChanged(nameof(BarValue));
+    }
 
     partial void OnErrorMessageChanged(string? value) => OnPropertyChanged(nameof(StatusDisplay));
 }

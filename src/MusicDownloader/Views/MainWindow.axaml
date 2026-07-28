@@ -18,13 +18,18 @@
     <Grid RowDefinitions="Auto,*,Auto" Margin="16" ColumnDefinitions="*">
 
         <!-- URL input bar -->
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+        <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
             <TextBox Grid.Column="0"
                      Text="{Binding PlaylistUrl}"
                      PlaceholderText="Paste a YouTube Music playlist or video URL…"
                      VerticalContentAlignment="Center"
                      Margin="0,0,8,0" />
-            <Button Grid.Column="1"
+            <ComboBox Grid.Column="1"
+                      ItemsSource="{x:Static vm:MainViewModel.DownloadModeOptions}"
+                      SelectedItem="{Binding SelectedDownloadMode}"
+                      Width="90"
+                      Margin="0,0,8,0" />
+            <Button Grid.Column="2"
                     Content="Load"
                     IsDefault="True"
                     Command="{Binding LoadPlaylistCommand}" />
@@ -82,7 +87,7 @@
                                                    HorizontalAlignment="Right"
                                                    TextWrapping="Wrap" />
                                         <ProgressBar Minimum="0" Maximum="1"
-                                                     Value="{Binding Progress}"
+                                                     Value="{Binding BarValue}"
                                                      Height="4" Margin="0,4,0,0" />
                                     </StackPanel>
 
@@ -92,6 +97,11 @@
                                                 Spacing="4"
                                                 Margin="8,0,0,0"
                                                 x:CompileBindings="False">
+                                        <ComboBox ItemsSource="{x:Static vm:MainViewModel.DownloadModeOptions}"
+                                                  SelectedItem="{Binding DownloadMode}"
+                                                  IsEnabled="{Binding !IsActive}"
+                                                  FontSize="12"
+                                                  Width="80" />
                                         <Button Content="Download"
                                                 IsVisible="{Binding CanDownload}"
                                                 Command="{Binding #RootWindow.DataContext.DownloadSongCommand}"

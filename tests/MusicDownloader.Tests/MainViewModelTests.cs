@@ -318,6 +318,111 @@ public class MainViewModelTests
         });
 
     [Fact]
+    public Task LoadPlaylist_SeedsNewSongs_WithSelectedDownloadMode() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        playlists.AddPlaylist("urlB", "Album B", MakeSong("song2"));
+
+        var vm = new MainViewModel(playlists, new FakeDownloadService(), new FakeTrackMetadataService());
+
+        // Default mode (Audio): no regression to existing pre-video-feature behavior.
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        Assert.Equal(DownloadMode.Audio, vm.Songs.Single(s => s.Id == "song1").DownloadMode);
+
+        // Switching the load-button dropdown to Video only affects songs loaded afterward.
+        vm.SelectedDownloadMode = DownloadMode.Video;
+        vm.PlaylistUrl = "urlB";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        Assert.Equal(DownloadMode.Video, vm.Songs.Single(s => s.Id == "song2").DownloadMode);
+        Assert.Equal(DownloadMode.Audio, vm.Songs.Single(s => s.Id == "song1").DownloadMode);
+    });
+
+    [Fact]
+    public Task Download_WhenSongModeIsAudio_UsesMp3Path_AndLooksUpMetadata() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1", title: "Song Title", artist: "Some Artist"));
+            var downloads = new FakeDownloadService();
+            var trackMetadata = new FakeTrackMetadataService();
+
+            var vm = new MainViewModel(playlists, downloads, trackMetadata);
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+            Assert.Equal(DownloadMode.Audio, song.DownloadMode);
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            Assert.Equal(DownloadStatus.Completed, song.Status);
+            Assert.Single(downloads.CompletedCalls);
+            Assert.Empty(downloads.CompletedVideoCalls);
+            Assert.Contains(("Some Artist", "Song Title"), trackMetadata.Calls);
+        });
+
+    [Fact]
+    public Task Download_WhenSongModeIsVideo_UsesVideoPath_AndSkipsMetadataLookup() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1", title: "Song Title", artist: "Some Artist"));
+            var downloads = new FakeDownloadService();
+            var trackMetadata = new FakeTrackMetadataService();
+
+            var vm = new MainViewModel(playlists, downloads, trackMetadata);
+            vm.SelectedDownloadMode = DownloadMode.Video;
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+            Assert.Equal(DownloadMode.Video, song.DownloadMode);
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            Assert.Equal(DownloadStatus.Completed, song.Status);
+            Assert.Single(downloads.CompletedVideoCalls);
+            Assert.Empty(downloads.CompletedCalls);
+            Assert.Empty(trackMetadata.Calls);
+        });
+
+    [Fact]
+    public Task Download_UsesPerSongDownloadMode_NotTheGlobalSelectedMode() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            // The row-level dropdown lets a user flip an individual song to Video after it was loaded
+            // while the global "next load" selector was still Audio (and vice versa) -- the per-song
+            // value, not SelectedDownloadMode, must govern which download path actually runs.
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+            Assert.Equal(DownloadMode.Audio, song.DownloadMode);
+
+            // Simulate the per-row dropdown being switched to Video; SelectedDownloadMode is untouched.
+            song.DownloadMode = DownloadMode.Video;
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            Assert.Equal(DownloadMode.Audio, vm.SelectedDownloadMode);
+            Assert.Single(downloads.CompletedVideoCalls);
+            Assert.Empty(downloads.CompletedCalls);
+        });
+
+    [Fact]
     public Task SongCommands_CanExecute_ReflectsSongState() => AvaloniaTestHelper.RunAsync(async () =>
     {
         var playlists = new FakePlaylistService();

@@ -97,6 +97,14 @@ public class SongViewModelTests
         Assert.Equal(expected, vm.CanDownload);
     }
 
+    [Fact]
+    public void DownloadMode_DefaultsToAudio_WhenNotExplicitlySet()
+    {
+        var vm = CreateViewModel();
+
+        Assert.Equal(DownloadMode.Audio, vm.DownloadMode);
+    }
+
     [Theory]
     [InlineData(DownloadStatus.Downloading, true)]
     [InlineData(DownloadStatus.Converting, true)]
@@ -111,5 +119,84 @@ public class SongViewModelTests
         vm.Status = status;
 
         Assert.Equal(expected, vm.IsActive);
+    }
+
+    [Fact]
+    public void StatusDisplay_ShowsDownloadProgress_WhileDownloading()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Downloading;
+        vm.Progress = 0.4;
+
+        Assert.Equal($"Downloading… {0.4:P0}", vm.StatusDisplay);
+    }
+
+    [Fact]
+    public void BarValue_MirrorsProgress_WhileDownloading()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Downloading;
+        vm.Progress = 0.4;
+
+        Assert.Equal(0.4, vm.BarValue);
+    }
+
+    [Fact]
+    public void BarValue_IsZero_WhenConvertingAndDurationUnknown()
+    {
+        // DownloadService leaves Progress pinned at exactly 1 for the whole conversion step when the
+        // song's duration wasn't available to compute a fraction against.
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Converting;
+        vm.Progress = 1;
+
+        Assert.Equal(0, vm.BarValue);
+    }
+
+    [Fact]
+    public void BarValue_ReflectsConversionFraction_WhileConverting()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Converting;
+        vm.Progress = 1.5;
+
+        Assert.Equal(0.5, vm.BarValue);
+    }
+
+    [Fact]
+    public void BarValue_IsOne_WhenConversionFinished()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Converting;
+        vm.Progress = 2;
+
+        Assert.Equal(1, vm.BarValue);
+    }
+
+    [Fact]
+    public void StatusDisplay_ShowsFlatConverting_WhenDurationUnknown()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Converting;
+        vm.Progress = 1;
+
+        Assert.Equal("Converting…", vm.StatusDisplay);
+    }
+
+    [Fact]
+    public void StatusDisplay_ShowsConversionPercentage_WhileConverting()
+    {
+        var vm = CreateViewModel();
+
+        vm.Status = DownloadStatus.Converting;
+        vm.Progress = 1.5;
+
+        Assert.Equal($"Converting… {0.5:P0}", vm.StatusDisplay);
     }
 }

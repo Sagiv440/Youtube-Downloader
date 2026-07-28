@@ -12,9 +12,16 @@ internal sealed class FakeTrackMetadataService : ITrackMetadataService
 {
     private readonly Dictionary<(string Artist, string Title), TrackMetadataResult> _results = new();
 
+    // Tracks every (artist, title) pair LookupAsync was invoked with, so tests can assert whether the
+    // lookup happened at all (e.g. video-mode downloads must skip it entirely).
+    public List<(string Artist, string Title)> Calls { get; } = new();
+
     public void AddMatch(string artist, string title, TrackMetadataResult result) =>
         _results[(artist, title)] = result;
 
-    public Task<TrackMetadataResult?> LookupAsync(string artist, string title, CancellationToken ct = default) =>
-        Task.FromResult(_results.GetValueOrDefault((artist, title)));
+    public Task<TrackMetadataResult?> LookupAsync(string artist, string title, CancellationToken ct = default)
+    {
+        Calls.Add((artist, title));
+        return Task.FromResult(_results.GetValueOrDefault((artist, title)));
+    }
 }

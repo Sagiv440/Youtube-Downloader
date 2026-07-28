@@ -1,4 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
 using MusicDownloader.Models;
 using YoutubeExplode;
 using YoutubeExplode.Exceptions;
@@ -19,6 +22,7 @@ public sealed class DownloadService : IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
@@ -42,7 +46,10 @@ public sealed class DownloadService : IDownloadService
         try
         {
             await _youtube.Videos.Streams.DownloadAsync(audioStreamInfo, tempPath, progress, ct);
-            await ConvertToMp3Async(tempPath, tempMp3Path, ct);
+            // Reuses the same progress instance: once the download above reports 1.0, MainViewModel
+            // flips the UI to "Converting" — RunFfmpegAsync then keeps reporting further via ffmpeg's
+            // own "time=" output (values > 1) so that state shows live progress instead of sitting frozen.
+            await ConvertToMp3Async(tempPath, tempMp3Path, progress, duration, ct);
             WriteTags(tempMp3Path, metadata);
             File.Move(tempMp3Path, finalPath, overwrite: true);
         }
@@ -52,6 +59,67 @@ public sealed class DownloadService : IDownloadService
                 File.Delete(tempPath);
             if (File.Exists(tempMp3Path))
                 File.Delete(tempMp3Path);
+        }
+    }
+
+    public async Task DownloadAsVideoAsync(
+        string videoUrl,
+        string outputDirectory,
+        string fileNameWithoutExtension,
+        TimeSpan? duration = null,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        var streamManifest = await GetManifestWithRetryAsync(videoUrl, ct);
+
+        // Prefer mp4/m4a streams so the two can be remuxed with "-c copy" (fast, no quality loss).
+        // YoutubeExplode's video-only/audio-only streams aren't capped at 720p the way muxed streams
+        // are, so this gets meaningfully better quality than picking a pre-muxed stream would.
+        var videoStreamInfo = streamManifest.GetVideoOnlyStreams().Where(s => s.Container == Container.Mp4).GetWithHighestVideoQuality()
+            ?? streamManifest.GetVideoOnlyStreams().GetWithHighestVideoQuality()
+            ?? throw new InvalidOperationException("No video stream available for this video.");
+        var audioStreamInfo = streamManifest.GetAudioOnlyStreams().Where(s => s.Container == Container.Mp4).GetWithHighestBitrate()
+            ?? streamManifest.GetAudioOnlyStreams().GetWithHighestBitrate()
+            ?? throw new InvalidOperationException("No audio stream available for this video.");
+
+        Directory.CreateDirectory(outputDirectory);
+
+        var safeName = SanitizeFileName(fileNameWithoutExtension);
+        var finalPath = Path.Combine(outputDirectory, $"{safeName}.mp4");
+
+        // Same working-file scheme as DownloadAsMp3Async: unique suffix per call so concurrent
+        // downloads that sanitize to the same base name can't collide, atomic move into finalPath
+        // only once mux fully succeeds.
+        var uniqueSuffix = Guid.NewGuid().ToString("N");
+        var tempVideoPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{videoStreamInfo.Container.Name}.video.tmp");
+        var tempAudioPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{audioStreamInfo.Container.Name}.audio.tmp");
+        var tempMp4Path = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.mp4.tmp");
+
+        try
+        {
+            // Video download is weighted 0-0.6 and audio 0.6-0.9 of reported progress (video streams
+            // are typically much larger than audio); the remaining 0.1-1.0 range plus the >=1 check
+            // that flips the UI to "Converting" is left for the mux step below.
+            var videoProgress = new Progress<double>(p => progress?.Report(p * 0.6));
+            await _youtube.Videos.Streams.DownloadAsync(videoStreamInfo, tempVideoPath, videoProgress, ct);
+
+            var audioProgress = new Progress<double>(p => progress?.Report(0.6 + p * 0.3));
+            await _youtube.Videos.Streams.DownloadAsync(audioStreamInfo, tempAudioPath, audioProgress, ct);
+
+            progress?.Report(1);
+            await MuxToMp4Async(tempVideoPath, tempAudioPath, tempMp4Path,
+                reencode: videoStreamInfo.Container != Container.Mp4 || audioStreamInfo.Container != Container.Mp4,
+                progress, duration, ct);
+            File.Move(tempMp4Path, finalPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempVideoPath))
+                File.Delete(tempVideoPath);
+            if (File.Exists(tempAudioPath))
+                File.Delete(tempAudioPath);
+            if (File.Exists(tempMp4Path))
+                File.Delete(tempMp4Path);
         }
     }
 
@@ -101,7 +169,51 @@ public sealed class DownloadService : IDownloadService
         file.Save();
     }
 
-    private static async Task ConvertToMp3Async(string inputPath, string outputPath, CancellationToken ct)
+    // Matches ffmpeg's periodic progress lines on stderr, e.g.
+    // "frame= 120 fps=25 q=-1.0 size= 256kB time=00:00:04.80 bitrate= 437.0kbits/s speed=1.2x".
+    private static readonly Regex FfmpegTimeRegex = new(@"time=(\d+):(\d+):(\d+\.\d+)", RegexOptions.Compiled);
+
+    private static Task ConvertToMp3Async(
+        string inputPath, string outputPath, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
+    {
+        var args = new[]
+        {
+            "-y", "-nostdin", "-i", inputPath, "-vn",
+            "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            // Force the mp3 muxer explicitly rather than letting ffmpeg infer it from outputPath's
+            // extension — the working path ends in ".tmp" so extension-sniffing would otherwise fail.
+            "-f", "mp3", outputPath,
+        };
+        return RunFfmpegAsync(args, progress, duration, ct);
+    }
+
+    // reencode: true re-encodes to h264/aac (needed when a source stream isn't already mp4-native,
+    // e.g. the webm/vp9+opus streams YoutubeExplode falls back to when no mp4 stream is available at
+    // that quality); false does a fast "-c copy" remux with no quality loss or re-encode time.
+    private static Task MuxToMp4Async(
+        string videoPath, string audioPath, string outputPath, bool reencode,
+        IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
+    {
+        var codecArgs = reencode
+            ? new[] { "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k" }
+            : new[] { "-c:v", "copy", "-c:a", "copy" };
+
+        var args = new[] { "-y", "-nostdin", "-i", videoPath, "-i", audioPath }
+            .Concat(codecArgs)
+            .Append("-f").Append("mp4")
+            .Append(outputPath)
+            .ToArray();
+        return RunFfmpegAsync(args, progress, duration, ct);
+    }
+
+    // progress/duration are optional: when both are supplied, progress is reported as 1 + fraction
+    // (fraction = ffmpeg's reported encoded time / duration) while ffmpeg runs, on top of whatever the
+    // caller already reported for the download phase (which tops out at 1) — MainViewModel treats any
+    // value >= 1 as "Converting" and still keeps climbing, instead of sitting frozen at a flat 1.0 for
+    // the entire conversion. When duration is unknown (e.g. it couldn't be fetched at load time), no
+    // further progress is reported and the UI just shows a static "Converting…" as before.
+    private static async Task RunFfmpegAsync(
+        IReadOnlyList<string> arguments, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
     {
         var ffmpegPath = ResolveFfmpegPath();
         var startInfo = new ProcessStartInfo(ffmpegPath)
@@ -110,27 +222,14 @@ public sealed class DownloadService : IDownloadService
             UseShellExecute = false,
             CreateNoWindow = true,
         };
-        startInfo.ArgumentList.Add("-y");
-        startInfo.ArgumentList.Add("-nostdin");
-        startInfo.ArgumentList.Add("-i");
-        startInfo.ArgumentList.Add(inputPath);
-        startInfo.ArgumentList.Add("-vn");
-        startInfo.ArgumentList.Add("-ar");
-        startInfo.ArgumentList.Add("44100");
-        startInfo.ArgumentList.Add("-ac");
-        startInfo.ArgumentList.Add("2");
-        startInfo.ArgumentList.Add("-b:a");
-        startInfo.ArgumentList.Add("192k");
-        // Force the mp3 muxer explicitly rather than letting ffmpeg infer it from outputPath's
-        // extension — the working path ends in ".tmp" so extension-sniffing would otherwise fail.
-        startInfo.ArgumentList.Add("-f");
-        startInfo.ArgumentList.Add("mp3");
-        startInfo.ArgumentList.Add(outputPath);
+        foreach (var arg in arguments)
+            startInfo.ArgumentList.Add(arg);
 
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Failed to start ffmpeg ('{ffmpegPath}'). Is it installed and on PATH?");
 
-        var stderrTask = process.StandardError.ReadToEndAsync(ct);
+        var stderrBuffer = new StringBuilder();
+        var stderrTask = ReadStderrAsync(process.StandardError, stderrBuffer, progress, duration, ct);
 
         try
         {
@@ -145,10 +244,34 @@ public sealed class DownloadService : IDownloadService
             throw;
         }
 
+        // Not cancelled: let the reader finish draining so the buffer is complete before either
+        // reporting it in the exception message below or returning successfully.
+        await stderrTask;
+
         if (process.ExitCode != 0)
+            throw new InvalidOperationException($"ffmpeg failed (exit code {process.ExitCode}): {stderrBuffer}");
+    }
+
+    private static async Task ReadStderrAsync(
+        StreamReader reader, StringBuilder buffer, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
+    {
+        string? line;
+        while ((line = await reader.ReadLineAsync(ct)) is not null)
         {
-            var stderr = await stderrTask;
-            throw new InvalidOperationException($"ffmpeg failed (exit code {process.ExitCode}): {stderr}");
+            buffer.AppendLine(line);
+
+            if (progress is null || duration is not { } total || total <= TimeSpan.Zero)
+                continue;
+
+            var match = FfmpegTimeRegex.Match(line);
+            if (!match.Success)
+                continue;
+
+            var elapsed = new TimeSpan(0, int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture),
+                    int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture), 0)
+                + TimeSpan.FromSeconds(double.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture));
+            var fraction = Math.Clamp(elapsed.TotalSeconds / total.TotalSeconds, 0, 1);
+            progress.Report(1 + fraction);
         }
     }
 

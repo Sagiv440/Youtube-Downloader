@@ -18,9 +18,10 @@ internal sealed class FakeDownloadService : IDownloadService
     public int ActiveCount { get; private set; }
     public int MaxObservedConcurrency { get; private set; }
     public List<(string VideoUrl, Mp3Metadata Metadata)> CompletedCalls { get; } = new();
+    public List<string> CompletedVideoCalls { get; } = new();
     public HashSet<string> UrlsThatShouldFail { get; } = new();
 
-    /// <summary>Resolves once <see cref="DownloadAsMp3Async"/> has been entered for the given video URL.</summary>
+    /// <summary>Resolves once <see cref="DownloadAsMp3Async"/> or <see cref="DownloadAsVideoAsync"/> has been entered for the given video URL.</summary>
     public Task WaitUntilStartedAsync(string videoUrl) => GetSignal(_startedSignals, videoUrl).Task;
 
     /// <summary>Lets a previously-started simulated download for the given video URL finish successfully.</summary>
@@ -31,8 +32,29 @@ internal sealed class FakeDownloadService : IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
+    {
+        await RunAsync(videoUrl, ct);
+        lock (_lock)
+            CompletedCalls.Add((videoUrl, metadata));
+    }
+
+    public async Task DownloadAsVideoAsync(
+        string videoUrl,
+        string outputDirectory,
+        string fileNameWithoutExtension,
+        TimeSpan? duration = null,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default)
+    {
+        await RunAsync(videoUrl, ct);
+        lock (_lock)
+            CompletedVideoCalls.Add(videoUrl);
+    }
+
+    private async Task RunAsync(string videoUrl, CancellationToken ct)
     {
         GetSignal(_startedSignals, videoUrl).TrySetResult();
 
@@ -50,9 +72,6 @@ internal sealed class FakeDownloadService : IDownloadService
             var gate = GetSignal(_completionGates, videoUrl);
             using var registration = ct.Register(() => gate.TrySetCanceled(ct));
             await gate.Task;
-
-            lock (_lock)
-                CompletedCalls.Add((videoUrl, metadata));
         }
         finally
         {

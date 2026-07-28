@@ -33,6 +33,14 @@ public partial class MainViewModel : ViewModelBase
     public partial string StatusMessage { get; set; } =
         "Paste a YouTube Music playlist or video URL and click Load.";
 
+    // Drives the dropdown next to the Load button: which mode newly-loaded songs start in. Each
+    // song keeps its own DownloadMode afterward (see SongViewModel), so changing this doesn't
+    // retroactively affect songs already in the list.
+    [ObservableProperty]
+    public partial DownloadMode SelectedDownloadMode { get; set; } = DownloadMode.Audio;
+
+    public static IReadOnlyList<DownloadMode> DownloadModeOptions { get; } = Enum.GetValues<DownloadMode>();
+
     public ObservableCollection<SongViewModel> Songs { get; } = new();
 
     public static string OutputDirectory { get; } = Path.Combine(
@@ -115,7 +123,7 @@ public partial class MainViewModel : ViewModelBase
             if (Songs.Any(s => s.Id == song.Id))
                 continue;
 
-            var vm = new SongViewModel(song);
+            var vm = new SongViewModel(song) { DownloadMode = SelectedDownloadMode };
             Songs.Add(vm);
             newSongs.Add(vm);
             StatusMessage = $"Loaded {newSongs.Count} song(s)…";
@@ -148,7 +156,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        var vm = new SongViewModel(song);
+        var vm = new SongViewModel(song) { DownloadMode = SelectedDownloadMode };
         Songs.Add(vm);
         await EnrichSongAsync(vm, ct);
 
@@ -316,20 +324,24 @@ public partial class MainViewModel : ViewModelBase
                 Directory.CreateDirectory(OutputDirectory);
 
                 var fileName = SongFileNaming.BuildBaseFileName(song.Title, song.Artist);
-                var metadata = await BuildMetadataAsync(song, cts.Token);
+                var progress = new Progress<double>(p =>
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        song.Status = p >= 1 ? DownloadStatus.Converting : DownloadStatus.Downloading;
+                        song.Progress = p;
+                    }));
 
-                await _downloadService.DownloadAsMp3Async(
-                    song.Url,
-                    OutputDirectory,
-                    fileName,
-                    metadata,
-                    new Progress<double>(p =>
-                        Dispatcher.UIThread.Post(() =>
-                        {
-                            song.Status = p >= 1 ? DownloadStatus.Converting : DownloadStatus.Downloading;
-                            song.Progress = p;
-                        })),
-                    cts.Token);
+                if (song.DownloadMode == DownloadMode.Video)
+                {
+                    await _downloadService.DownloadAsVideoAsync(
+                        song.Url, OutputDirectory, fileName, song.Duration, progress, cts.Token);
+                }
+                else
+                {
+                    var metadata = await BuildMetadataAsync(song, cts.Token);
+                    await _downloadService.DownloadAsMp3Async(
+                        song.Url, OutputDirectory, fileName, metadata, song.Duration, progress, cts.Token);
+                }
 
                 song.Status = DownloadStatus.Completed;
             }

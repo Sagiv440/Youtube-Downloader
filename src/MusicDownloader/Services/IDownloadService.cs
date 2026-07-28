@@ -13,6 +13,15 @@ public interface IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        TimeSpan? duration = null,
+        IProgress<double>? progress = null,
+        CancellationToken ct = default);
+
+    Task DownloadAsVideoAsync(
+        string videoUrl,
+        string outputDirectory,
+        string fileNameWithoutExtension,
+        TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default);
 }
