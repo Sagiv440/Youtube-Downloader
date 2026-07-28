@@ -17,8 +17,8 @@ internal sealed class FakeDownloadService : IDownloadService
 
     public int ActiveCount { get; private set; }
     public int MaxObservedConcurrency { get; private set; }
-    public List<(string VideoUrl, Mp3Metadata Metadata)> CompletedCalls { get; } = new();
-    public List<string> CompletedVideoCalls { get; } = new();
+    public List<(string VideoUrl, Mp3Metadata Metadata, int BitrateKbps)> CompletedCalls { get; } = new();
+    public List<(string VideoUrl, VideoResolution Resolution)> CompletedVideoCalls { get; } = new();
     public HashSet<string> UrlsThatShouldFail { get; } = new();
 
     /// <summary>Resolves once <see cref="DownloadAsMp3Async"/> or <see cref="DownloadAsVideoAsync"/> has been entered for the given video URL.</summary>
@@ -32,26 +32,28 @@ internal sealed class FakeDownloadService : IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        int bitrateKbps = 192,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
         await RunAsync(videoUrl, ct);
         lock (_lock)
-            CompletedCalls.Add((videoUrl, metadata));
+            CompletedCalls.Add((videoUrl, metadata, bitrateKbps));
     }
 
     public async Task DownloadAsVideoAsync(
         string videoUrl,
         string outputDirectory,
         string fileNameWithoutExtension,
+        VideoResolution resolution = VideoResolution.Best,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
         await RunAsync(videoUrl, ct);
         lock (_lock)
-            CompletedVideoCalls.Add(videoUrl);
+            CompletedVideoCalls.Add((videoUrl, resolution));
     }
 
     private async Task RunAsync(string videoUrl, CancellationToken ct)

@@ -228,10 +228,18 @@ public class MainViewModelTests
 
         await vm.DownloadSongCommand.ExecuteAsync(song).WaitAsync(Timeout);
 
+        // All of these are applied together in one dispatched block in DownloadOneAsync (Status,
+        // ErrorMessage, DownloadCts, and the command-can-execute notification) -- assert the whole
+        // set together, the same way the Completed/Cancelled paths are covered elsewhere, so a
+        // regression that lands one piece without the others (e.g. Status flips to Failed but
+        // DownloadCts is stale, or the Cancel button stays enabled) would be caught here too.
         Assert.Equal(DownloadStatus.Failed, song.Status);
         Assert.Equal("simulated failure", song.ErrorMessage);
+        Assert.Null(song.DownloadCts);
         Assert.True(song.CanDownload);
         Assert.True(vm.DownloadSongCommand.CanExecute(song));
+        Assert.False(vm.CancelDownloadCommand.CanExecute(song));
+        Assert.True(vm.RemoveSongCommand.CanExecute(song));
     });
 
     [Fact]
@@ -421,6 +429,112 @@ public class MainViewModelTests
             Assert.Single(downloads.CompletedVideoCalls);
             Assert.Empty(downloads.CompletedCalls);
         });
+
+    [Fact]
+    public Task SelectedDownloadMode_DrivesIsAudioAndIsVideoModeSelected_MutuallyExclusively() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var vm = new MainViewModel(new FakePlaylistService(), new FakeDownloadService(), new FakeTrackMetadataService());
+
+            // Default mode is Audio.
+            Assert.Equal(DownloadMode.Audio, vm.SelectedDownloadMode);
+            Assert.True(vm.IsAudioModeSelected);
+            Assert.False(vm.IsVideoModeSelected);
+
+            vm.SelectedDownloadMode = DownloadMode.Video;
+            Assert.False(vm.IsAudioModeSelected);
+            Assert.True(vm.IsVideoModeSelected);
+
+            vm.SelectedDownloadMode = DownloadMode.Audio;
+            Assert.True(vm.IsAudioModeSelected);
+            Assert.False(vm.IsVideoModeSelected);
+
+            await Task.CompletedTask;
+        });
+
+    [Fact]
+    public Task DefaultSettings_MatchDocumentedDefaults() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var vm = new MainViewModel(new FakePlaylistService(), new FakeDownloadService(), new FakeTrackMetadataService());
+
+        Assert.Equal(192, vm.SelectedAudioBitrateKbps);
+        Assert.Equal(MainViewModel.VideoResolutionOptions[0], vm.SelectedVideoResolutionOption);
+        Assert.Equal(VideoResolution.Best, vm.SelectedVideoResolutionOption.Value);
+
+        await Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Download_InAudioMode_UsesSelectedAudioBitrate() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        vm.SelectedAudioBitrateKbps = 320;
+
+        var run = vm.DownloadSongCommand.ExecuteAsync(song);
+        await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+        downloads.Complete(song.Url);
+        await run.WaitAsync(Timeout);
+
+        Assert.Equal(320, downloads.CompletedCalls.Single().BitrateKbps);
+    });
+
+    [Fact]
+    public Task Download_InVideoMode_UsesSelectedVideoResolution() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.SelectedDownloadMode = DownloadMode.Video;
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        vm.SelectedVideoResolutionOption = MainViewModel.VideoResolutionOptions.Single(o => o.Value == VideoResolution.R720);
+
+        var run = vm.DownloadSongCommand.ExecuteAsync(song);
+        await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+        downloads.Complete(song.Url);
+        await run.WaitAsync(Timeout);
+
+        Assert.Equal(VideoResolution.R720, downloads.CompletedVideoCalls.Single().Resolution);
+    });
+
+    [Fact]
+    public Task Download_UsesSettingsValueAtDownloadTime_NotAtLoadTime() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        // Unlike DownloadMode (seeded per-song at load time), the audio/video settings are read live
+        // right before the download starts -- changing them after a song is loaded, but before it's
+        // downloaded, must affect that download.
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+        var downloads = new FakeDownloadService();
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        var song = vm.Songs.Single();
+
+        // Setting in effect at load time is the default (192kbps); change it afterward.
+        Assert.Equal(192, vm.SelectedAudioBitrateKbps);
+        vm.SelectedAudioBitrateKbps = 256;
+
+        var run = vm.DownloadSongCommand.ExecuteAsync(song);
+        await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+        downloads.Complete(song.Url);
+        await run.WaitAsync(Timeout);
+
+        Assert.Equal(256, downloads.CompletedCalls.Single().BitrateKbps);
+    });
 
     [Fact]
     public Task SongCommands_CanExecute_ReflectsSongState() => AvaloniaTestHelper.RunAsync(async () =>

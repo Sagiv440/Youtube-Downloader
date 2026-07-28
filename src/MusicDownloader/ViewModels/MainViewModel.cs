@@ -35,11 +35,57 @@ public partial class MainViewModel : ViewModelBase
 
     // Drives the dropdown next to the Load button: which mode newly-loaded songs start in. Each
     // song keeps its own DownloadMode afterward (see SongViewModel), so changing this doesn't
-    // retroactively affect songs already in the list.
+    // retroactively affect songs already in the list. It also picks which half of the Settings
+    // section (audio vs video) is shown, via IsAudioModeSelected/IsVideoModeSelected below.
     [ObservableProperty]
     public partial DownloadMode SelectedDownloadMode { get; set; } = DownloadMode.Audio;
 
     public static IReadOnlyList<DownloadMode> DownloadModeOptions { get; } = Enum.GetValues<DownloadMode>();
+
+    public bool IsAudioModeSelected => SelectedDownloadMode == DownloadMode.Audio;
+
+    public bool IsVideoModeSelected => SelectedDownloadMode == DownloadMode.Video;
+
+    partial void OnSelectedDownloadModeChanged(DownloadMode value)
+    {
+        OnPropertyChanged(nameof(IsAudioModeSelected));
+        OnPropertyChanged(nameof(IsVideoModeSelected));
+    }
+
+    // Settings section (between the URL bar and the song list): these are read live at download time
+    // (see DownloadOneAsync) rather than seeded per-song like DownloadMode is, so changing them affects
+    // every download that starts afterward, not just newly-loaded songs — this is a "current settings"
+    // panel, not a per-song property. Only one Format option exists for each mode today (mp3/mp4), so
+    // those combo boxes are effectively fixed; they're still real bindings so adding a format later
+    // doesn't require touching the XAML.
+    public static IReadOnlyList<string> AudioFormatOptions { get; } = ["MP3"];
+
+    [ObservableProperty]
+    public partial string SelectedAudioFormat { get; set; } = "MP3";
+
+    public static IReadOnlyList<int> AudioBitrateOptions { get; } = [128, 192, 256, 320];
+
+    [ObservableProperty]
+    public partial int SelectedAudioBitrateKbps { get; set; } = 192;
+
+    public static IReadOnlyList<string> VideoFormatOptions { get; } = ["MP4"];
+
+    [ObservableProperty]
+    public partial string SelectedVideoFormat { get; set; } = "MP4";
+
+    public static IReadOnlyList<VideoResolutionOption> VideoResolutionOptions { get; } =
+    [
+        new(VideoResolution.Best, "Best available"),
+        new(VideoResolution.R2160, "2160p (4K)"),
+        new(VideoResolution.R1440, "1440p"),
+        new(VideoResolution.R1080, "1080p"),
+        new(VideoResolution.R720, "720p"),
+        new(VideoResolution.R480, "480p"),
+        new(VideoResolution.R360, "360p"),
+    ];
+
+    [ObservableProperty]
+    public partial VideoResolutionOption SelectedVideoResolutionOption { get; set; } = VideoResolutionOptions[0];
 
     public ObservableCollection<SongViewModel> Songs { get; } = new();
 
@@ -316,6 +362,9 @@ public partial class MainViewModel : ViewModelBase
         song.ErrorMessage = null;
         NotifySongCommandsCanExecuteChanged();
 
+        DownloadStatus finalStatus;
+        string? errorMessage = null;
+
         try
         {
             await _downloadSemaphore.WaitAsync(cts.Token);
@@ -334,16 +383,18 @@ public partial class MainViewModel : ViewModelBase
                 if (song.DownloadMode == DownloadMode.Video)
                 {
                     await _downloadService.DownloadAsVideoAsync(
-                        song.Url, OutputDirectory, fileName, song.Duration, progress, cts.Token);
+                        song.Url, OutputDirectory, fileName,
+                        SelectedVideoResolutionOption.Value, song.Duration, progress, cts.Token);
                 }
                 else
                 {
                     var metadata = await BuildMetadataAsync(song, cts.Token);
                     await _downloadService.DownloadAsMp3Async(
-                        song.Url, OutputDirectory, fileName, metadata, song.Duration, progress, cts.Token);
+                        song.Url, OutputDirectory, fileName, metadata,
+                        SelectedAudioBitrateKbps, song.Duration, progress, cts.Token);
                 }
 
-                song.Status = DownloadStatus.Completed;
+                finalStatus = DownloadStatus.Completed;
             }
             finally
             {
@@ -352,19 +403,31 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (OperationCanceledException)
         {
-            song.Status = DownloadStatus.Cancelled;
+            finalStatus = DownloadStatus.Cancelled;
         }
         catch (Exception ex)
         {
-            song.Status = DownloadStatus.Failed;
-            song.ErrorMessage = ex.Message;
+            finalStatus = DownloadStatus.Failed;
+            errorMessage = ex.Message;
         }
-        finally
+
+        // The download/convert calls above run through several layers of DownloadService async calls
+        // (network I/O, ffmpeg's stderr pipe) that don't all guarantee resuming on the UI thread the
+        // way the progress callback above explicitly does via Dispatcher.UIThread.Post — so setting
+        // the final status directly here, relying on ambient SynchronizationContext propagation alone,
+        // could leave the UI showing a stale "Converting…"/"Downloading…" even after the file is
+        // actually done. Dispatch explicitly and keep DownloadCts/status/error/command-notify all
+        // atomic on the UI thread — DownloadCts=null must land together with the Status flip, not
+        // before it, otherwise the Cancel button (visible/enabled off Status/IsActive, which hasn't
+        // moved yet) can be clicked in the gap and silently no-op against an already-nulled token.
+        await Dispatcher.UIThread.InvokeAsync(() =>
         {
             song.DownloadCts = null;
             cts.Dispose();
+            song.Status = finalStatus;
+            song.ErrorMessage = errorMessage;
             NotifySongCommandsCanExecuteChanged();
-        }
+        });
     }
 
     private void NotifySongCommandsCanExecuteChanged()

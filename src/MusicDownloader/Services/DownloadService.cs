@@ -22,6 +22,7 @@ public sealed class DownloadService : IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        int bitrateKbps = 192,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
@@ -49,7 +50,7 @@ public sealed class DownloadService : IDownloadService
             // Reuses the same progress instance: once the download above reports 1.0, MainViewModel
             // flips the UI to "Converting" — RunFfmpegAsync then keeps reporting further via ffmpeg's
             // own "time=" output (values > 1) so that state shows live progress instead of sitting frozen.
-            await ConvertToMp3Async(tempPath, tempMp3Path, progress, duration, ct);
+            await ConvertToMp3Async(tempPath, tempMp3Path, bitrateKbps, progress, duration, ct);
             WriteTags(tempMp3Path, metadata);
             File.Move(tempMp3Path, finalPath, overwrite: true);
         }
@@ -62,22 +63,29 @@ public sealed class DownloadService : IDownloadService
         }
     }
 
+    // Resolution caps to their target pixel height; Best (unconstrained) has no entry here.
+    private static readonly Dictionary<VideoResolution, int> ResolutionHeights = new()
+    {
+        [VideoResolution.R2160] = 2160,
+        [VideoResolution.R1440] = 1440,
+        [VideoResolution.R1080] = 1080,
+        [VideoResolution.R720] = 720,
+        [VideoResolution.R480] = 480,
+        [VideoResolution.R360] = 360,
+    };
+
     public async Task DownloadAsVideoAsync(
         string videoUrl,
         string outputDirectory,
         string fileNameWithoutExtension,
+        VideoResolution resolution = VideoResolution.Best,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
         var streamManifest = await GetManifestWithRetryAsync(videoUrl, ct);
 
-        // Prefer mp4/m4a streams so the two can be remuxed with "-c copy" (fast, no quality loss).
-        // YoutubeExplode's video-only/audio-only streams aren't capped at 720p the way muxed streams
-        // are, so this gets meaningfully better quality than picking a pre-muxed stream would.
-        var videoStreamInfo = streamManifest.GetVideoOnlyStreams().Where(s => s.Container == Container.Mp4).GetWithHighestVideoQuality()
-            ?? streamManifest.GetVideoOnlyStreams().GetWithHighestVideoQuality()
-            ?? throw new InvalidOperationException("No video stream available for this video.");
+        var videoStreamInfo = SelectVideoStream(streamManifest, resolution);
         var audioStreamInfo = streamManifest.GetAudioOnlyStreams().Where(s => s.Container == Container.Mp4).GetWithHighestBitrate()
             ?? streamManifest.GetAudioOnlyStreams().GetWithHighestBitrate()
             ?? throw new InvalidOperationException("No audio stream available for this video.");
@@ -121,6 +129,28 @@ public sealed class DownloadService : IDownloadService
             if (File.Exists(tempMp4Path))
                 File.Delete(tempMp4Path);
         }
+    }
+
+    // Prefer mp4/m4a streams so the two can be remuxed with "-c copy" (fast, no quality loss).
+    // YoutubeExplode's video-only/audio-only streams aren't capped at 720p the way muxed streams are,
+    // so this gets meaningfully better quality than picking a pre-muxed stream would. When a specific
+    // resolution is requested but this video doesn't actually offer it, falls back to the best quality
+    // the video does have rather than failing outright.
+    private static IVideoStreamInfo SelectVideoStream(StreamManifest streamManifest, VideoResolution resolution)
+    {
+        var videoOnly = streamManifest.GetVideoOnlyStreams();
+
+        if (ResolutionHeights.TryGetValue(resolution, out var targetHeight))
+        {
+            var exactMatch = videoOnly.Where(s => s.Container == Container.Mp4 && s.VideoResolution.Height == targetHeight).GetWithHighestVideoQuality()
+                ?? videoOnly.Where(s => s.VideoResolution.Height == targetHeight).GetWithHighestVideoQuality();
+            if (exactMatch is not null)
+                return exactMatch;
+        }
+
+        return videoOnly.Where(s => s.Container == Container.Mp4).GetWithHighestVideoQuality()
+            ?? videoOnly.GetWithHighestVideoQuality()
+            ?? throw new InvalidOperationException("No video stream available for this video.");
     }
 
     private async Task<StreamManifest> GetManifestWithRetryAsync(string videoUrl, CancellationToken ct)
@@ -174,12 +204,12 @@ public sealed class DownloadService : IDownloadService
     private static readonly Regex FfmpegTimeRegex = new(@"time=(\d+):(\d+):(\d+\.\d+)", RegexOptions.Compiled);
 
     private static Task ConvertToMp3Async(
-        string inputPath, string outputPath, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
+        string inputPath, string outputPath, int bitrateKbps, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
     {
         var args = new[]
         {
             "-y", "-nostdin", "-i", inputPath, "-vn",
-            "-ar", "44100", "-ac", "2", "-b:a", "192k",
+            "-ar", "44100", "-ac", "2", "-b:a", $"{bitrateKbps}k",
             // Force the mp3 muxer explicitly rather than letting ffmpeg infer it from outputPath's
             // extension — the working path ends in ".tmp" so extension-sniffing would otherwise fail.
             "-f", "mp3", outputPath,

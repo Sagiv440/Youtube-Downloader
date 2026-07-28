@@ -13,6 +13,7 @@ public interface IDownloadService
         string outputDirectory,
         string fileNameWithoutExtension,
         Mp3Metadata metadata,
+        int bitrateKbps = 192,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default);
@@ -21,6 +22,7 @@ public interface IDownloadService
         string videoUrl,
         string outputDirectory,
         string fileNameWithoutExtension,
+        VideoResolution resolution = VideoResolution.Best,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
         CancellationToken ct = default);

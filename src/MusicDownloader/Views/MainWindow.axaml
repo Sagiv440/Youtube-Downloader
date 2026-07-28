@@ -15,7 +15,7 @@
         <vm:MainViewModel />
     </Design.DataContext>
 
-    <Grid RowDefinitions="Auto,*,Auto" Margin="16" ColumnDefinitions="*">
+    <Grid RowDefinitions="Auto,Auto,*,Auto" Margin="16" ColumnDefinitions="*">
 
         <!-- URL input bar -->
         <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,12">
@@ -35,8 +35,42 @@
                     Command="{Binding LoadPlaylistCommand}" />
         </Grid>
 
-        <!-- Song list -->
+        <!-- Settings section: shows the Audio or Video half depending on the Load-mode dropdown above. -->
         <Border Grid.Row="1"
+                BorderBrush="{DynamicResource SystemBaseLowColor}"
+                BorderThickness="1"
+                CornerRadius="4"
+                Padding="12,8"
+                Margin="0,0,0,12">
+            <StackPanel Orientation="Horizontal" Spacing="24">
+                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsAudioModeSelected}">
+                    <TextBlock Text="Format:" VerticalAlignment="Center" />
+                    <ComboBox ItemsSource="{x:Static vm:MainViewModel.AudioFormatOptions}"
+                              SelectedItem="{Binding SelectedAudioFormat}"
+                              IsEnabled="False"
+                              Width="80" />
+                    <TextBlock Text="Bit rate:" VerticalAlignment="Center" Margin="16,0,0,0" />
+                    <ComboBox ItemsSource="{x:Static vm:MainViewModel.AudioBitrateOptions}"
+                              SelectedItem="{Binding SelectedAudioBitrateKbps}"
+                              Width="90" />
+                </StackPanel>
+
+                <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding IsVideoModeSelected}">
+                    <TextBlock Text="Format:" VerticalAlignment="Center" />
+                    <ComboBox ItemsSource="{x:Static vm:MainViewModel.VideoFormatOptions}"
+                              SelectedItem="{Binding SelectedVideoFormat}"
+                              IsEnabled="False"
+                              Width="80" />
+                    <TextBlock Text="Resolution:" VerticalAlignment="Center" Margin="16,0,0,0" />
+                    <ComboBox ItemsSource="{x:Static vm:MainViewModel.VideoResolutionOptions}"
+                              SelectedItem="{Binding SelectedVideoResolutionOption}"
+                              Width="140" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Song list -->
+        <Border Grid.Row="2"
                 BorderBrush="{DynamicResource SystemBaseLowColor}"
                 BorderThickness="1"
                 CornerRadius="4">
@@ -127,7 +161,7 @@
         </Border>
 
         <!-- Bottom bar -->
-        <Grid Grid.Row="2" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
+        <Grid Grid.Row="3" ColumnDefinitions="*,Auto" Margin="0,12,0,0">
             <TextBlock Grid.Column="0"
                        Text="{Binding StatusMessage}"
                        VerticalAlignment="Center"
