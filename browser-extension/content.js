@@ -1,5 +1,5 @@
 const WIDGET_ID = "musicdownloader-widget";
-const IDLE_LABEL = "⬇ Add to MusicDownloader";
+const IDLE_LABEL = "⬇ Add to Youtube Downloader";
 
 // Player container selectors, most specific first. If none match (a YouTube redesign, or a page
 // we didn't anticipate), positionWidget() falls back to the frame's own top-right corner rather
@@ -89,7 +89,7 @@ function createWidget() {
   const toggle = document.createElement("button");
   toggle.id = "musicdownloader-toggle";
   toggle.type = "button";
-  toggle.title = "MusicDownloader";
+  toggle.title = "Youtube Downloader";
   toggle.setAttribute("aria-expanded", "false");
   toggle.textContent = "▾";
   // Click/focus as a fallback for touch and keyboard use, where hover doesn't apply.

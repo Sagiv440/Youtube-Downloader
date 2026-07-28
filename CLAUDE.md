@@ -46,8 +46,10 @@ separately: `build.ps1` downloads gyan.dev's "essentials" Windows build the firs
 its LICENSE) under `installer/windows/ffmpeg/` (gitignored, like `publish/` — delete the folder to pull a newer
 ffmpeg later) since the extracted folder name is version-specific and the script locates `ffmpeg.exe`/`LICENSE` by
 searching rather than assuming a fixed path. `MusicDownloader.iss` installs `ffmpeg.exe` directly alongside
-`MusicDownloader.exe`, and `DownloadService.ResolveFfmpegPath` prefers a copy sitting next to the running exe over
-one on `PATH` — so the bundled installer just works, while dev/Linux/raw-zip builds fall back to `PATH` exactly as
+`YoutubeDownloader.exe` (the app is branded "Youtube Downloader" and its compiled exe is named accordingly via
+`<AssemblyName>` in `MusicDownloader.csproj`, even though the project/folder itself keeps the `MusicDownloader`
+name), and `DownloadService.ResolveFfmpegPath` prefers a copy sitting next to the running exe over one on `PATH` —
+so the bundled installer just works, while dev/Linux/raw-zip builds fall back to `PATH` exactly as
 before. ffmpeg is GPL-licensed; the installer also carries `ffmpeg-LICENSE.txt` and a checked-in
 `FFMPEG-NOTICE.txt` (pointing at the upstream/build source) into `{app}` to satisfy redistribution requirements —
 `build.ps1` deliberately fails the build rather than bundling ffmpeg without a LICENSE file if one somehow isn't in

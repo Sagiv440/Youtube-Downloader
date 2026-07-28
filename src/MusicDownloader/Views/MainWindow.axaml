@@ -8,7 +8,7 @@
         x:DataType="vm:MainViewModel"
         x:Name="RootWindow"
         Icon="/Assets/play.ico"
-        Title="Youtube Music Downloader"
+        Title="Youtube Downloader"
         Width="820" Height="600">
 
     <Design.DataContext>

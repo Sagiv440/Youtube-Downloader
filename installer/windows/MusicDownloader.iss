@@ -1,15 +1,15 @@
-; Inno Setup script for MusicDownloader.
+; Inno Setup script for Youtube Downloader.
 ; Compile with the Inno Setup Compiler (ISCC.exe): https://jrsoftware.org/isdl.php
 ; Expects a self-contained single-file win-x64 publish to already exist at ..\..\publish\win-x64,
 ; and a bundled ffmpeg.exe (+ LICENSE) to already exist at .\ffmpeg\ -- build.ps1 produces both in
 ; one step (downloading the ffmpeg build the first time it's run).
 
-#define MyAppName "MusicDownloader"
+#define MyAppName "Youtube Downloader"
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0"
 #endif
 #define MyAppPublisher "Sagiv Reuben"
-#define MyAppExeName "MusicDownloader.exe"
+#define MyAppExeName "YoutubeDownloader.exe"
 #define MyAppIcon "..\..\src\MusicDownloader\Assets\play.ico"
 #define PublishDir "..\..\publish\win-x64"
 #define FfmpegDir "ffmpeg"
@@ -24,7 +24,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 OutputDir=output
-OutputBaseFilename=MusicDownloaderSetup-{#MyAppVersion}
+OutputBaseFilename=YoutubeDownloaderSetup-{#MyAppVersion}
 SetupIconFile={#MyAppIcon}
 Compression=lzma2
 SolidCompression=yes
@@ -41,13 +41,19 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; The exe was renamed from MusicDownloader.exe to YoutubeDownloader.exe. AppId (above) is unchanged
+; so upgrades install in place over the old {app} folder rather than a clean reinstall -- without
+; this, the old exe would be left behind orphaned alongside the new one after an upgrade.
+Type: files; Name: "{app}\MusicDownloader.exe"
+
 [Files]
 ; Excludes *.pdb: DebugType=none (see build.ps1) suppresses pdb generation for our own assembly, but
 ; libSkiaSharp/libHarfBuzzSharp ship their own pdbs as NuGet content -- ~100 MB combined of debug
 ; symbols nobody but us would ever use, excluded here rather than fighting publish flags for them.
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Bundled so users don't have to separately install ffmpeg -- DownloadService looks for ffmpeg.exe
-; next to MusicDownloader.exe before falling back to PATH (see ResolveFfmpegPath in DownloadService.cs).
+; next to the app's exe before falling back to PATH (see ResolveFfmpegPath in DownloadService.cs).
 Source: "{#FfmpegDir}\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#FfmpegDir}\LICENSE"; DestDir: "{app}"; DestName: "ffmpeg-LICENSE.txt"; Flags: ignoreversion
 Source: "FFMPEG-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion

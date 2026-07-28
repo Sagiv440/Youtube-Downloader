@@ -7,6 +7,14 @@
     <AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>
     <UseAppHost>false</UseAppHost>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>YoutubeDownloader</AssemblyName>
+    <AssemblyTitle>Youtube Downloader</AssemblyTitle>
+    <Product>Youtube Downloader</Product>
+    <!-- Embeds play.ico into the compiled exe's resources. Without this, shortcuts/Explorer/Task
+         Manager fall back to a generic icon since there's nothing in the exe itself to show; the
+         installer's [Icons] entries (MusicDownloader.iss) don't set an explicit IconFilename, so
+         they rely on this being embedded in the exe they point at. -->
+    <ApplicationIcon>Assets\play.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

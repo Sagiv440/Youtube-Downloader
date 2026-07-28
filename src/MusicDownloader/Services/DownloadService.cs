@@ -305,7 +305,7 @@ public sealed class DownloadService : IDownloadService
         }
     }
 
-    // The Windows installer bundles ffmpeg.exe next to MusicDownloader.exe so end users don't have to
+    // The Windows installer bundles ffmpeg.exe next to the app's own exe so end users don't have to
     // install it separately; prefer that copy when present. Everywhere else (dev builds, Linux, the raw
     // published zip) ffmpeg is still expected on PATH, per CLAUDE.md.
     private static string ResolveFfmpegPath()

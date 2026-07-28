@@ -1,9 +1,9 @@
-# MusicDownloader browser extension
+# Youtube Downloader browser extension
 
 Adds a small arrow button to the top-right of YouTube video players — including YouTube videos
 *embedded on other sites* (news articles, blogs, forums, anywhere with a YouTube iframe player).
-Hovering over it expands to reveal "⬇ Add to MusicDownloader"; clicking that sends the video's URL
-to the MusicDownloader desktop app, which must already be running (the app listens on
+Hovering over it expands to reveal "⬇ Add to Youtube Downloader"; clicking that sends the video's URL
+to the Youtube Downloader desktop app, which must already be running (the app listens on
 `http://127.0.0.1:8642` while open).
 
 ## Install (Chrome, unpacked)
@@ -13,7 +13,7 @@ to the MusicDownloader desktop app, which must already be running (the app liste
 3. Click **Load unpacked** and select this `browser-extension/` folder.
 4. Open any `youtube.com`/`music.youtube.com` video, or any other site with an embedded YouTube
    player — a small red arrow appears in the top-right corner of the player. Hover over it to
-   reveal the Add button, then click that to add the video to MusicDownloader's queue.
+   reveal the Add button, then click that to add the video to Youtube Downloader's queue.
 
 ## How it works
 
@@ -42,7 +42,7 @@ to the MusicDownloader desktop app, which must already be running (the app liste
 ## Limitations
 
 - The app has to already be open — the browser can't launch a desktop app on its own. If it's not
-  running, the button shows "MusicDownloader not running".
+  running, the button shows "Not running".
 - The button always shows "✓ Added" once the app accepts the request, even if that video was
   already in the queue (the app itself just no-ops on duplicates rather than treating it as an
   error, same as pasting a duplicate URL into the app's own URL box).

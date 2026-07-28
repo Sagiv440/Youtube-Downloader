@@ -36,7 +36,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Bundle ffmpeg so end users don't have to install it separately (DownloadService looks for
-# ffmpeg.exe next to MusicDownloader.exe before falling back to PATH). Cached under
+# ffmpeg.exe next to the app's exe before falling back to PATH). Cached under
 # installer/windows/ffmpeg/ (gitignored, like publish/) so this only downloads once; delete
 # that folder to pull a newer ffmpeg build later.
 $ffmpegDir = Join-Path $PSScriptRoot "ffmpeg"
@@ -99,4 +99,4 @@ if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe failed with exit code $LASTEXITCODE"
 }
 
-Write-Host "Done. Installer written to $PSScriptRoot\output\MusicDownloaderSetup-$Version.exe"
+Write-Host "Done. Installer written to $PSScriptRoot\output\YoutubeDownloaderSetup-$Version.exe"
