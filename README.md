@@ -1,10 +1,31 @@
 # Youtube Downloader
 
-A desktop app for downloading YouTube Music playlists and videos — as tagged MP3s or as MP4 video
-files. Paste a playlist or single-video URL, review the queue, and download.
+I'm so sick of all this youtube to mp3 websites that make you pay if you god forbid need more the on video
+here is an app that can download what video that you want and convert it to whatever you want.
 
 ![Screenshot](docs/screenshot.png)
 
+## Setup
+### Windows <br/>
+Go to the release page and download the windows setup file. this will auto install the app on to your computer.<br/>
+if you want to install the app manually you will need to install [**ffmpeg**](https://ffmpeg.org)<br/>
+- launch **Power Shell** as Adminstrator and run `winget install ffmpeg`
+- download and run the windows birary.
+
+
+### Linux<br/>
+- you will frist need to install [**ffmpeg**](https://ffmpeg.org) that the tool that convert the row data to usable file.<br/>
+Ubuntu: `sudo apt install ffmpeg`<br/>
+Fedora: `sudo dnf install ffmpeg`<br/>
+Arch: `sudo pacman -S ffmpeg`<br/>
+- then download the linux latest release binary.
+
+
+## How to Use
+- **Find a video** - just open youtube and find a video you want to download and copy it url.
+- **Load to the App** - in the app paced the video's url in the url field at the top of the app, select: *Audio* or *Video* and press press **load**
+- **Sort Through** - know the will list all the available videos in this url. **the app can load hole playlists at once**
+- **Download** - know that all is set just press the **Download all** and watch it do it's magic. you can also download specific videos.<br/> All files are downloaded in the `Music/'Youtube Download'`
 ## Features
 
 - **Playlists or single videos** — paste either kind of URL into the same box. Loading is
@@ -23,28 +44,6 @@ files. Paste a playlist or single-video URL, review the queue, and download.
   YouTube players on other sites, to send a video straight to the app's queue. See
   [`browser-extension/README.md`](browser-extension/README.md).
 
-## Requirements
-
-- [`ffmpeg`](https://ffmpeg.org) on your `PATH` (used for audio conversion). Not required if you
-  use the Windows installer, which bundles it.
-
-## Download
-
-Pick whichever build matches your platform — self-contained, no .NET install required:
-
-- **Windows**: `installer/windows` produces a proper installer (`setup.exe`) that also bundles
-  `ffmpeg`, so nothing else needs installing. See below to build it yourself.
-- **Windows / Linux (portable)**: build a self-contained single-file executable directly (see
-  Building, below) — no installer, just an exe/binary you can run in place.
-
-## Usage
-
-1. Paste a YouTube Music playlist or video URL, choose **Audio** or **Video** mode, and click
-   **Load**.
-2. Once songs appear, click **Download** on a row, or **Download All** to start everything
-   eligible at once.
-3. Files are saved under your Music folder in a `MusicDownloader` subfolder.
-
 ## Building
 
 Requires the .NET 10 SDK.
@@ -53,11 +52,6 @@ Build and run from source:
 ```
 dotnet build src/MusicDownloader/MusicDownloader.csproj
 dotnet run --project src/MusicDownloader
-```
-
-Run the test suite:
-```
-dotnet test tests/MusicDownloader.Tests
 ```
 
 Publish a self-contained single-file build (swap `linux-x64` for `win-x64` on Windows):
@@ -71,12 +65,3 @@ Build the Windows installer (run on Windows, requires the .NET SDK and
 ```
 pwsh installer/windows/build.ps1
 ```
-
-## Project layout
-
-- `src/MusicDownloader` — the app (Avalonia UI, .NET, MVVM).
-- `tests/MusicDownloader.Tests` — xUnit test suite.
-- `browser-extension` — the companion Chrome extension.
-- `installer/windows` — Inno Setup installer script and build script.
-
-See [`CLAUDE.md`](CLAUDE.md) for a detailed architecture write-up.
