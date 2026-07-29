@@ -7,7 +7,7 @@ here is an app that can download what video that you want and convert it to what
 
 ## Setup
 ### Windows <br/>
-Go to the release page and download the windows setup file. this will auto install the app on to your computer.<br/>
+Go to the release page and download the windows setup file [**here**](https://github.com/Sagiv440/Youtube-Downloader/releases). this will auto install the app on to your computer.<br/>
 if you want to install the app manually you will need to install [**ffmpeg**](https://ffmpeg.org)<br/>
 - launch **Power Shell** as Adminstrator and run `winget install ffmpeg`
 - download and run the windows birary.
@@ -18,7 +18,7 @@ if you want to install the app manually you will need to install [**ffmpeg**](ht
 Ubuntu: `sudo apt install ffmpeg`<br/>
 Fedora: `sudo dnf install ffmpeg`<br/>
 Arch: `sudo pacman -S ffmpeg`<br/>
-- then download the linux latest release binary.
+- then download the linux latest release binary [**here**](https://github.com/Sagiv440/Youtube-Downloader/releases).
 
 
 ## How to Use
