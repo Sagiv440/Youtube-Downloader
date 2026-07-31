@@ -55,10 +55,14 @@ dotnet build src/MusicDownloader/MusicDownloader.csproj
 dotnet run --project src/MusicDownloader
 ```
 
-Publish a self-contained single-file build (swap `linux-x64` for `win-x64` on Windows):
+Publish a self-contained single-file build:<br/>
+ **Windows** <br/>
 ```
-dotnet publish src/MusicDownloader/MusicDownloader.csproj -c Release -r linux-x64 \
-  --self-contained true -p:UseAppHost=true -p:PublishSingleFile=true -o publish/linux-x64
+dotnet publish src/MusicDownloader/MusicDownloader.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:UseAppHost=true -p:DebugType=none -o publish/win-x64
+```
+**Linux** <br/>
+```
+dotnet publish src/MusicDownloader/MusicDownloader.csproj -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:UseAppHost=true -p:DebugType=none -o publish/linux-x64
 ```
 
 Build the Windows installer (run on Windows, requires the .NET SDK and
