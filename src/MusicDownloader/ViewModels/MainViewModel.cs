@@ -55,13 +55,17 @@ public partial class MainViewModel : ViewModelBase
     // Settings section (between the URL bar and the song list): these are read live at download time
     // (see DownloadOneAsync) rather than seeded per-song like DownloadMode is, so changing them affects
     // every download that starts afterward, not just newly-loaded songs — this is a "current settings"
-    // panel, not a per-song property. Only one Format option exists for each mode today (mp3/mp4), so
-    // those combo boxes are effectively fixed; they're still real bindings so adding a format later
-    // doesn't require touching the XAML.
-    public static IReadOnlyList<string> AudioFormatOptions { get; } = ["MP3"];
+    // panel, not a per-song property.
+    public static IReadOnlyList<AudioFormat> AudioFormatOptions { get; } = Enum.GetValues<AudioFormat>();
 
     [ObservableProperty]
-    public partial string SelectedAudioFormat { get; set; } = "MP3";
+    public partial AudioFormat SelectedAudioFormat { get; set; } = AudioFormat.Mp3;
+
+    // Bitrate is an MP3-only (lossy-compression) concept, so the bitrate picker is hidden once WAV
+    // (uncompressed) is selected — see IsMp3AudioFormatSelected in MainWindow.axaml.
+    public bool IsMp3AudioFormatSelected => SelectedAudioFormat == AudioFormat.Mp3;
+
+    partial void OnSelectedAudioFormatChanged(AudioFormat value) => OnPropertyChanged(nameof(IsMp3AudioFormatSelected));
 
     public static IReadOnlyList<int> AudioBitrateOptions { get; } = [128, 192, 256, 320];
 
@@ -89,9 +93,22 @@ public partial class MainViewModel : ViewModelBase
 
     public ObservableCollection<SongViewModel> Songs { get; } = new();
 
-    public static string OutputDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.MyMusic, Environment.SpecialFolderOption.Create),
-        "Youtube Music");
+    // .NET has no SpecialFolder.Downloads (Windows added the "Downloads" known folder after the
+    // original SpecialFolder enum shipped and it was never retrofitted), so the platform's Downloads
+    // folder is derived from the user's home directory instead — the standard default location on
+    // both Windows (%USERPROFILE%\Downloads) and Linux (~/Downloads) alike. SpecialFolderOption.Create
+    // matters here, not just cosmetically: without it, GetFolderPath silently returns "" (not a
+    // best-effort guess) whenever the target folder doesn't currently exist on disk (e.g. a stale/
+    // unmounted $HOME) — verified live — which would turn BaseOutputDirectory into a relative path and
+    // send every download to whatever the process's working directory happens to be, silently. Same
+    // option the old MyMusic-based path used, for the same reason.
+    private static readonly string BaseOutputDirectory = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.Create),
+        "Downloads", "Youtube Downloader");
+
+    public static string AudioOutputDirectory { get; } = Path.Combine(BaseOutputDirectory, "Music");
+
+    public static string VideoOutputDirectory { get; } = Path.Combine(BaseOutputDirectory, "Video");
 
     public bool HasSongs => Songs.Count > 0;
 
@@ -299,6 +316,17 @@ public partial class MainViewModel : ViewModelBase
         return Task.WhenAll(eligible.Select(DownloadOneAsync));
     }
 
+    private bool CanClearDownloaded() => Songs.Any(s => s.Status == DownloadStatus.Completed);
+
+    // Only clears completed rows from the queue, same as the per-row Remove button — doesn't touch
+    // the actual downloaded files on disk.
+    [RelayCommand(CanExecute = nameof(CanClearDownloaded))]
+    private void ClearDownloaded()
+    {
+        foreach (var song in Songs.Where(s => s.Status == DownloadStatus.Completed).ToList())
+            Songs.Remove(song);
+    }
+
     [RelayCommand(CanExecute = nameof(CanDownloadSong))]
     private Task DownloadSongAsync(SongViewModel song) => DownloadOneAsync(song);
 
@@ -324,7 +352,7 @@ public partial class MainViewModel : ViewModelBase
     // Real metadata from TheAudioDB takes precedence over our YouTube-derived guesses (playlist
     // name as Album, video-frame thumbnail as art) when a confident match is found — falling
     // straight back to those guesses otherwise, same as every other best-effort lookup here.
-    private async Task<Mp3Metadata> BuildMetadataAsync(SongViewModel song, CancellationToken ct)
+    private async Task<AudioMetadata> BuildMetadataAsync(SongViewModel song, CancellationToken ct)
     {
         var album = song.Album;
         string? genre = null;
@@ -350,7 +378,7 @@ public partial class MainViewModel : ViewModelBase
             // Best-effort: TheAudioDB being unreachable/rate-limited shouldn't block the download.
         }
 
-        return new Mp3Metadata(song.Title, song.Artist, album, genre, coverArt);
+        return new AudioMetadata(song.Title, song.Artist, album, genre, coverArt);
     }
 
     private async Task DownloadOneAsync(SongViewModel song)
@@ -370,7 +398,10 @@ public partial class MainViewModel : ViewModelBase
             await _downloadSemaphore.WaitAsync(cts.Token);
             try
             {
-                Directory.CreateDirectory(OutputDirectory);
+                var outputDirectory = song.DownloadMode == DownloadMode.Video
+                    ? VideoOutputDirectory
+                    : AudioOutputDirectory;
+                Directory.CreateDirectory(outputDirectory);
 
                 var fileName = SongFileNaming.BuildBaseFileName(song.Title, song.Artist);
                 var progress = new Progress<double>(p =>
@@ -383,15 +414,15 @@ public partial class MainViewModel : ViewModelBase
                 if (song.DownloadMode == DownloadMode.Video)
                 {
                     await _downloadService.DownloadAsVideoAsync(
-                        song.Url, OutputDirectory, fileName,
+                        song.Url, outputDirectory, fileName,
                         SelectedVideoResolutionOption.Value, song.Duration, progress, cts.Token);
                 }
                 else
                 {
                     var metadata = await BuildMetadataAsync(song, cts.Token);
-                    await _downloadService.DownloadAsMp3Async(
-                        song.Url, OutputDirectory, fileName, metadata,
-                        SelectedAudioBitrateKbps, song.Duration, progress, cts.Token);
+                    await _downloadService.DownloadAsAudioAsync(
+                        song.Url, outputDirectory, fileName, metadata,
+                        SelectedAudioFormat, SelectedAudioBitrateKbps, song.Duration, progress, cts.Token);
                 }
 
                 finalStatus = DownloadStatus.Completed;
@@ -433,6 +464,7 @@ public partial class MainViewModel : ViewModelBase
     private void NotifySongCommandsCanExecuteChanged()
     {
         DownloadAllCommand.NotifyCanExecuteChanged();
+        ClearDownloadedCommand.NotifyCanExecuteChanged();
         DownloadSongCommand.NotifyCanExecuteChanged();
         CancelDownloadCommand.NotifyCanExecuteChanged();
         RemoveSongCommand.NotifyCanExecuteChanged();

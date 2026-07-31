@@ -47,11 +47,12 @@
                     <TextBlock Text="Format:" VerticalAlignment="Center" />
                     <ComboBox ItemsSource="{x:Static vm:MainViewModel.AudioFormatOptions}"
                               SelectedItem="{Binding SelectedAudioFormat}"
-                              IsEnabled="False"
                               Width="80" />
-                    <TextBlock Text="Bit rate:" VerticalAlignment="Center" Margin="16,0,0,0" />
+                    <TextBlock Text="Bit rate:" VerticalAlignment="Center" Margin="16,0,0,0"
+                               IsVisible="{Binding IsMp3AudioFormatSelected}" />
                     <ComboBox ItemsSource="{x:Static vm:MainViewModel.AudioBitrateOptions}"
                               SelectedItem="{Binding SelectedAudioBitrateKbps}"
+                              IsVisible="{Binding IsMp3AudioFormatSelected}"
                               Width="90" />
                 </StackPanel>
 
@@ -167,10 +168,14 @@
                        VerticalAlignment="Center"
                        TextWrapping="Wrap"
                        Foreground="Gray" />
-            <Button Grid.Column="1"
-                    Content="Download All"
-                    Command="{Binding DownloadAllCommand}"
-                    Padding="20,8" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                <Button Content="Clear Downloaded"
+                        Command="{Binding ClearDownloadedCommand}"
+                        Padding="12,8" />
+                <Button Content="Download All"
+                        Command="{Binding DownloadAllCommand}"
+                        Padding="20,8" />
+            </StackPanel>
         </Grid>
 
     </Grid>

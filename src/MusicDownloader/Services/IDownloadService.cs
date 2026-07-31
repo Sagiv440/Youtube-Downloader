@@ -8,11 +8,12 @@ namespace MusicDownloader.Services;
 /// </summary>
 public interface IDownloadService
 {
-    Task DownloadAsMp3Async(
+    Task DownloadAsAudioAsync(
         string videoUrl,
         string outputDirectory,
         string fileNameWithoutExtension,
-        Mp3Metadata metadata,
+        AudioMetadata metadata,
+        AudioFormat format = AudioFormat.Mp3,
         int bitrateKbps = 192,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,

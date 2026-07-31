@@ -4,11 +4,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A desktop app (Avalonia UI, .NET 10, MVVM) that takes a YouTube Music playlist or single-video URL, lists the songs
-(thumbnail, title, artist, length, publish date), and downloads them as mp3 files with embedded ID3 tags (title,
-artist, album, genre, cover art — album/genre/art are looked up from TheAudioDB.com when a confident match exists,
-falling back to YouTube-derived guesses otherwise). Loading is additive — pasting another URL appends to the
-existing list rather than replacing it, so multiple playlists/videos can coexist in one queue.
+A desktop app (Avalonia UI, .NET 10, MVVM), branded "Youtube Downloader", that takes a YouTube Music playlist or
+single-video URL, lists the songs (thumbnail, title, artist, length, publish date), and downloads them either as
+audio (MP3 with a selectable bitrate, or WAV/uncompressed PCM) or as video (MP4 with a selectable resolution up to
+the best available). Audio downloads get embedded ID3 tags (title, artist, album, genre, cover art — album/genre/art
+are looked up from TheAudioDB.com when a confident match exists, falling back to YouTube-derived guesses otherwise).
+Loading is additive — pasting another URL appends to the existing list rather than replacing it, so multiple
+playlists/videos can coexist in one queue. Audio vs. video mode is picked per load (a dropdown next to the URL box)
+and stored per-song (`SongViewModel.DownloadMode`), changeable per-row afterward; audio bitrate/WAV-vs-MP3 and video
+resolution are "current settings" read live at download time from `MainViewModel`, not seeded per-song.
 
 ## Commands
 
@@ -63,19 +67,29 @@ the downloaded archive.
   `IsVideoUrl` are thin wrappers around YoutubeExplode's `PlaylistId.TryParse` / `VideoId.TryParse`, used by
   `MainViewModel` to decide which load path a pasted URL takes. Interface exists so tests can substitute a fake
   instead of hitting the network.
-- **Services/IDownloadService, DownloadService** — resolves the best audio-only stream for a video via
-  `YoutubeExplode` (retrying on `VideoUnavailableException`, since YouTube's bot-detection layer intermittently
-  reports available videos as unavailable), downloads it, shells out to `ffmpeg` to convert it to mp3, then writes
-  ID3 tags (title/artist/album/cover art) via TagLibSharp. Downloads can run concurrently (see below), so working
-  files are named with a per-call GUID suffix and the public `{name}.mp3` is only materialized via an atomic
-  `File.Move` once conversion and tagging both succeed — never written to directly, so a crash or cancellation mid-
-  conversion can't leave a corrupt or half-written file at the public path. Both the ffmpeg invocation (`-f mp3`)
-  and the TagLib call (`"taglib/mp3"` mimetype override) explicitly force the mp3 format rather than inferring it
-  from the working path's extension — the working path ends in `.tmp`, which neither ffmpeg nor TagLib recognize by
-  extension alone. Cancellation kills the ffmpeg child process (`Kill(entireProcessTree: true)`) and cleans up any
-  partial output rather than leaving a zombie process or corrupt file. `ResolveFfmpegPath` prefers an `ffmpeg(.exe)`
-  sitting next to the running executable over one on `PATH` — the Windows installer bundles ffmpeg there (see
-  below); everywhere else nothing is bundled, so it falls through to `PATH` unchanged.
+- **Services/IDownloadService, DownloadService** — resolves the best stream(s) for a video via `YoutubeExplode`
+  (retrying on `VideoUnavailableException`, since YouTube's bot-detection layer intermittently reports available
+  videos as unavailable), downloads them, and shells out to `ffmpeg` to produce the final file:
+  - `DownloadAsAudioAsync` takes an `AudioFormat` (`Mp3` or `Wav`). MP3 encodes at the caller-supplied bitrate
+    (`-b:a {kbps}k -f mp3`); WAV is uncompressed PCM (`-ar 44100 -ac 2 -c:a pcm_s16le -f wav`, no bitrate — that's a
+    lossy-compression concept that doesn't apply to PCM) — verified live for both: real download → TagLib readback
+    → independent `ffprobe`, confirming correct codec/sample-rate/tags in each case. Writes ID3 tags
+    (title/artist/album/genre/cover art) via TagLibSharp afterward (`WriteTags`).
+  - `DownloadAsVideoAsync` takes a `VideoResolution` cap (`Best` or a specific height); downloads the best matching
+    video-only + audio-only streams separately (preferring mp4/m4a so they can be remuxed with `-c copy`, no
+    re-encode, when both already are — falls back to re-encoding via `libx264`/`aac` when a stream comes back as
+    webm/vp9+opus instead) and muxes them into one `.mp4`.
+  - Both paths share the same working-file scheme: downloads can run concurrently (see below), so working files are
+    named with a per-call GUID suffix and the public `{name}.{ext}` is only materialized via an atomic `File.Move`
+    once conversion/muxing (and tagging, for audio) fully succeed — never written to directly, so a crash or
+    cancellation mid-conversion can't leave a corrupt or half-written file at the public path. Both the ffmpeg
+    invocation (`-f mp3`/`-f wav`/`-f mp4`) and, for audio, the TagLib call (`"taglib/mp3"`/`"taglib/wav"` mimetype
+    override) explicitly force the format rather than inferring it from the working path's extension — the working
+    path ends in `.tmp`, which none of ffmpeg/TagLib recognize by extension alone. Cancellation kills the ffmpeg
+    child process (`Kill(entireProcessTree: true)`) and cleans up any partial output rather than leaving a zombie
+    process or corrupt file. `ResolveFfmpegPath` prefers an `ffmpeg(.exe)` sitting next to the running executable
+    over one on `PATH` — the Windows installer bundles ffmpeg there (see below); everywhere else nothing is
+    bundled, so it falls through to `PATH` unchanged.
 - **Services/SongFileNaming** — pure function that builds the output file name, deliberately kept separate from
   `DownloadService` so it stays unit-testable without touching the network or ffmpeg. Official YouTube music video
   titles usually already contain the artist name, so it only prefixes the artist when the title doesn't already
@@ -93,12 +107,14 @@ the downloaded archive.
   non-mainstream tracks) rather than throwing, and the artist/track params are cleaned via `SongTitleCleaner` and
   `Uri.EscapeDataString`-encoded before the request.
 - **ViewModels/MainViewModel.BuildMetadataAsync** — called from `DownloadOneAsync` right before
-  `IDownloadService.DownloadAsMp3Async`. Starts from the YouTube-derived fallbacks (playlist-name Album, video-frame
-  thumbnail as cover art, no genre), then calls `ITrackMetadataService.LookupAsync` in a try/catch (best-effort, same
-  pattern as every other enrichment call in this file) and overrides Album/CoverArt only when the match's value is
-  actually non-blank — TheAudioDB returns `""` rather than omitting the field for tracks with no known album, so a
-  plain null-check isn't enough; check for blank/empty explicitly or a real fallback silently gets clobbered with
-  nothing. Genre has no fallback (YouTube never had one) so it's taken from the match unconditionally.
+  `IDownloadService.DownloadAsAudioAsync` (only for audio downloads; video downloads skip this entirely). Starts
+  from the YouTube-derived fallbacks (playlist-name Album, video-frame thumbnail as cover art, no genre), then calls
+  `ITrackMetadataService.LookupAsync` in a try/catch (best-effort, same pattern as every other enrichment call in
+  this file) and overrides Album/CoverArt only when the match's value is actually non-blank — TheAudioDB returns
+  `""` rather than omitting the field for tracks with no known album, so a plain null-check isn't enough; check for
+  blank/empty explicitly or a real fallback silently gets clobbered with nothing. Genre has no fallback (YouTube
+  never had one) so it's taken from the match unconditionally. Returns an `AudioMetadata` (Title/Artist/Album/
+  Genre/CoverArt) — named generically rather than "Mp3Metadata" since it now backs both MP3 and WAV output.
 - **ViewModels/MainViewModel** — orchestrates load and download. Takes `IPlaylistService`/`IDownloadService`/
   `ITrackMetadataService` via a constructor (a parameterless ctor wires up the real implementations for the app;
   tests inject fakes). Loading is
@@ -111,6 +127,12 @@ the downloaded archive.
   `DownloadAllCommand` (starts every `Pending`/`Failed`/`Cancelled` song) and the per-row `DownloadSongCommand`
   through a shared `SemaphoreSlim(2)` so overlapping downloads stay bounded instead of hammering YouTube.
   `CancelDownloadCommand` cancels one song's `CancellationTokenSource` without touching the others.
+  `ClearDownloadedCommand` (the "Clear Downloaded" button next to "Download All") removes every `Completed` song
+  from `Songs` — same as the per-row Remove button, this only tidies the queue and never deletes the actual
+  downloaded file from disk. Output goes to `~/Downloads/Youtube Downloader/{Music,Video}` depending on
+  `DownloadMode`, computed from `SpecialFolder.UserProfile` — there's no `SpecialFolder.Downloads` in .NET (Windows
+  added that known folder after the original enum shipped and it was never retrofitted), so `%USERPROFILE%\Downloads`
+  / `~/Downloads` is derived manually instead.
 - **ViewModels/SongViewModel** — per-row state (thumbnail bitmap, download status/progress, per-song `Album` and
   `DownloadCts`). Exposes computed display strings (`LengthDisplay`, `PublishDateDisplay`, `StatusDisplay`) and
   computed booleans (`CanDownload`, `IsActive`) that drive which of the Download/Cancel/Remove buttons a row shows;

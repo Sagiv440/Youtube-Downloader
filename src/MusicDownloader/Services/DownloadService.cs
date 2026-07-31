@@ -17,11 +17,12 @@ public sealed class DownloadService : IDownloadService
 
     private readonly YoutubeClient _youtube = new();
 
-    public async Task DownloadAsMp3Async(
+    public async Task DownloadAsAudioAsync(
         string videoUrl,
         string outputDirectory,
         string fileNameWithoutExtension,
-        Mp3Metadata metadata,
+        AudioMetadata metadata,
+        AudioFormat format = AudioFormat.Mp3,
         int bitrateKbps = 192,
         TimeSpan? duration = null,
         IProgress<double>? progress = null,
@@ -33,8 +34,9 @@ public sealed class DownloadService : IDownloadService
 
         Directory.CreateDirectory(outputDirectory);
 
+        var extension = format == AudioFormat.Wav ? "wav" : "mp3";
         var safeName = SanitizeFileName(fileNameWithoutExtension);
-        var finalPath = Path.Combine(outputDirectory, $"{safeName}.mp3");
+        var finalPath = Path.Combine(outputDirectory, $"{safeName}.{extension}");
 
         // Downloads now run concurrently (up to MaxConcurrentDownloads), so two different videos that
         // sanitize to the same base name (e.g. identical title/artist, different video IDs) must not
@@ -42,7 +44,7 @@ public sealed class DownloadService : IDownloadService
         // only materialize finalPath via an atomic move once everything has fully succeeded.
         var uniqueSuffix = Guid.NewGuid().ToString("N");
         var tempPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{audioStreamInfo.Container.Name}.tmp");
-        var tempMp3Path = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.mp3.tmp");
+        var tempOutputPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{extension}.tmp");
 
         try
         {
@@ -50,16 +52,16 @@ public sealed class DownloadService : IDownloadService
             // Reuses the same progress instance: once the download above reports 1.0, MainViewModel
             // flips the UI to "Converting" — RunFfmpegAsync then keeps reporting further via ffmpeg's
             // own "time=" output (values > 1) so that state shows live progress instead of sitting frozen.
-            await ConvertToMp3Async(tempPath, tempMp3Path, bitrateKbps, progress, duration, ct);
-            WriteTags(tempMp3Path, metadata);
-            File.Move(tempMp3Path, finalPath, overwrite: true);
+            await ConvertToAudioAsync(tempPath, tempOutputPath, format, bitrateKbps, progress, duration, ct);
+            WriteTags(tempOutputPath, format, metadata);
+            File.Move(tempOutputPath, finalPath, overwrite: true);
         }
         finally
         {
             if (File.Exists(tempPath))
                 File.Delete(tempPath);
-            if (File.Exists(tempMp3Path))
-                File.Delete(tempMp3Path);
+            if (File.Exists(tempOutputPath))
+                File.Delete(tempOutputPath);
         }
     }
 
@@ -95,7 +97,7 @@ public sealed class DownloadService : IDownloadService
         var safeName = SanitizeFileName(fileNameWithoutExtension);
         var finalPath = Path.Combine(outputDirectory, $"{safeName}.mp4");
 
-        // Same working-file scheme as DownloadAsMp3Async: unique suffix per call so concurrent
+        // Same working-file scheme as DownloadAsAudioAsync: unique suffix per call so concurrent
         // downloads that sanitize to the same base name can't collide, atomic move into finalPath
         // only once mux fully succeeds.
         var uniqueSuffix = Guid.NewGuid().ToString("N");
@@ -168,11 +170,12 @@ public sealed class DownloadService : IDownloadService
         }
     }
 
-    private static void WriteTags(string mp3Path, Mp3Metadata metadata)
+    private static void WriteTags(string audioPath, AudioFormat format, AudioMetadata metadata)
     {
-        // mp3Path is a ".mp3.tmp" working file (see DownloadAsMp3Async), so TagLib can't infer the
-        // format from the extension the way it normally would — tell it explicitly instead.
-        using var file = TagLib.File.Create(mp3Path, "taglib/mp3", TagLib.ReadStyle.None);
+        // audioPath is a ".mp3.tmp"/".wav.tmp" working file (see DownloadAsAudioAsync), so TagLib
+        // can't infer the format from the extension the way it normally would — tell it explicitly.
+        var mimetype = format == AudioFormat.Wav ? "taglib/wav" : "taglib/mp3";
+        using var file = TagLib.File.Create(audioPath, mimetype, TagLib.ReadStyle.None);
 
         file.Tag.Title = metadata.Title;
         file.Tag.Performers = [metadata.Artist];
@@ -203,17 +206,27 @@ public sealed class DownloadService : IDownloadService
     // "frame= 120 fps=25 q=-1.0 size= 256kB time=00:00:04.80 bitrate= 437.0kbits/s speed=1.2x".
     private static readonly Regex FfmpegTimeRegex = new(@"time=(\d+):(\d+):(\d+\.\d+)", RegexOptions.Compiled);
 
-    private static Task ConvertToMp3Async(
-        string inputPath, string outputPath, int bitrateKbps, IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
+    private static Task ConvertToAudioAsync(
+        string inputPath, string outputPath, AudioFormat format, int bitrateKbps,
+        IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
     {
-        var args = new[]
-        {
-            "-y", "-nostdin", "-i", inputPath, "-vn",
-            "-ar", "44100", "-ac", "2", "-b:a", $"{bitrateKbps}k",
-            // Force the mp3 muxer explicitly rather than letting ffmpeg infer it from outputPath's
-            // extension — the working path ends in ".tmp" so extension-sniffing would otherwise fail.
-            "-f", "mp3", outputPath,
-        };
+        // Force the output format explicitly rather than letting ffmpeg infer it from outputPath's
+        // extension — the working path ends in ".tmp" so extension-sniffing would otherwise fail.
+        // WAV is uncompressed PCM, so bitrateKbps (an MP3-only, lossy-compression concept) doesn't
+        // apply to it — 16-bit/44.1kHz/stereo is the standard "CD quality" PCM baseline.
+        var args = format == AudioFormat.Wav
+            ? new[]
+            {
+                "-y", "-nostdin", "-i", inputPath, "-vn",
+                "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                "-f", "wav", outputPath,
+            }
+            : new[]
+            {
+                "-y", "-nostdin", "-i", inputPath, "-vn",
+                "-ar", "44100", "-ac", "2", "-b:a", $"{bitrateKbps}k",
+                "-f", "mp3", outputPath,
+            };
         return RunFfmpegAsync(args, progress, duration, ct);
     }
 

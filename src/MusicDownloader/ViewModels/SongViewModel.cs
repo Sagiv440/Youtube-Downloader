@@ -31,13 +31,13 @@ public partial class SongViewModel : ViewModelBase
     [ObservableProperty]
     public partial Bitmap? Thumbnail { get; set; }
 
-    // Raw bytes behind Thumbnail, reused as mp3 cover art so we don't re-fetch the image on download.
+    // Raw bytes behind Thumbnail, reused as audio cover art so we don't re-fetch the image on download.
     public byte[]? ThumbnailBytes { get; set; }
 
     // Album tag for this song, resolved from whichever playlist load added it (null for single videos).
     public string? Album { get; set; }
 
-    // Whether this song downloads as audio (mp3) or video (mp4); seeded from the Load-button dropdown
+    // Whether this song downloads as audio (mp3/wav) or video (mp4); seeded from the Load-button dropdown
     // at load time (see MainViewModel), but changeable per-row afterward via the row's own dropdown.
     [ObservableProperty]
     public partial DownloadMode DownloadMode { get; set; } = DownloadMode.Audio;

@@ -132,6 +132,7 @@ public class MainViewModelTests
     [Fact]
     public Task DownloadAll_LimitsConcurrencyToTwo() => AvaloniaTestHelper.RunAsync(async () =>
     {
+        Console.WriteLine("T0 start " + Environment.CurrentManagedThreadId);
         var playlists = new FakePlaylistService();
         playlists.AddPlaylist(
             "urlA", "Album A", MakeSong("song1"), MakeSong("song2"), MakeSong("song3"));
@@ -139,30 +140,41 @@ public class MainViewModelTests
 
         var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
         vm.PlaylistUrl = "urlA";
+        Console.WriteLine("T1 before load " + Environment.CurrentManagedThreadId);
         await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+        Console.WriteLine("T2 after load " + Environment.CurrentManagedThreadId);
 
         var run = vm.DownloadAllCommand.ExecuteAsync(null);
+        Console.WriteLine("T3 after ExecuteAsync call " + Environment.CurrentManagedThreadId);
 
         await Task.WhenAll(
             downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song1"),
             downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song2")).WaitAsync(Timeout);
+        Console.WriteLine("T4 after first two started " + Environment.CurrentManagedThreadId);
 
         // Give a well-behaved implementation a moment to (incorrectly) start the third download, if it were
         // going to; the semaphore should be holding it back.
         var thirdStarted = downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song3");
         var wonRace = await Task.WhenAny(thirdStarted, Task.Delay(TimeSpan.FromMilliseconds(200)));
+        Console.WriteLine("T5 after race " + Environment.CurrentManagedThreadId);
         Assert.NotSame(thirdStarted, wonRace);
         Assert.Equal(2, downloads.ActiveCount);
+        Console.WriteLine("T6 asserted active count " + Environment.CurrentManagedThreadId);
 
         downloads.Complete("https://youtube.com/watch?v=song1");
+        Console.WriteLine("T7 completed song1, awaiting third " + Environment.CurrentManagedThreadId);
         await thirdStarted.WaitAsync(Timeout);
+        Console.WriteLine("T8 third started " + Environment.CurrentManagedThreadId);
 
         downloads.Complete("https://youtube.com/watch?v=song2");
         downloads.Complete("https://youtube.com/watch?v=song3");
+        Console.WriteLine("T9 completed 2 and 3, awaiting run " + Environment.CurrentManagedThreadId);
         await run.WaitAsync(Timeout);
+        Console.WriteLine("T10 run finished " + Environment.CurrentManagedThreadId);
 
         Assert.Equal(2, downloads.MaxObservedConcurrency);
         Assert.All(vm.Songs, s => Assert.Equal(DownloadStatus.Completed, s.Status));
+        Console.WriteLine("T11 done");
     });
 
     [Fact]
@@ -431,6 +443,47 @@ public class MainViewModelTests
         });
 
     [Fact]
+    public Task Download_RoutesEachModeToItsOwnOutputDirectory_NotASharedOne() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            // Regression guard: an Audio-mode song must land in AudioOutputDirectory and a Video-mode
+            // song must land in VideoOutputDirectory -- not both silently sharing one directory (e.g.
+            // from a flipped ternary or a future refactor hoisting a single shared directory back out),
+            // which the previous single-OutputDirectory test coverage would never have caught.
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("audioSong"));
+            playlists.AddPlaylist("urlB", "Album B", MakeSong("videoSong"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var audioSong = vm.Songs.Single(s => s.Id == "audioSong");
+            Assert.Equal(DownloadMode.Audio, audioSong.DownloadMode);
+
+            vm.SelectedDownloadMode = DownloadMode.Video;
+            vm.PlaylistUrl = "urlB";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var videoSong = vm.Songs.Single(s => s.Id == "videoSong");
+            Assert.Equal(DownloadMode.Video, videoSong.DownloadMode);
+
+            var audioRun = vm.DownloadSongCommand.ExecuteAsync(audioSong);
+            await downloads.WaitUntilStartedAsync(audioSong.Url).WaitAsync(Timeout);
+            downloads.Complete(audioSong.Url);
+            await audioRun.WaitAsync(Timeout);
+
+            var videoRun = vm.DownloadSongCommand.ExecuteAsync(videoSong);
+            await downloads.WaitUntilStartedAsync(videoSong.Url).WaitAsync(Timeout);
+            downloads.Complete(videoSong.Url);
+            await videoRun.WaitAsync(Timeout);
+
+            Assert.Equal(MainViewModel.AudioOutputDirectory, downloads.CompletedCalls.Single().OutputDirectory);
+            Assert.Equal(MainViewModel.VideoOutputDirectory, downloads.CompletedVideoCalls.Single().OutputDirectory);
+            Assert.NotEqual(MainViewModel.AudioOutputDirectory, MainViewModel.VideoOutputDirectory);
+        });
+
+    [Fact]
     public Task SelectedDownloadMode_DrivesIsAudioAndIsVideoModeSelected_MutuallyExclusively() =>
         AvaloniaTestHelper.RunAsync(async () =>
         {
@@ -569,4 +622,112 @@ public class MainViewModelTests
         Assert.False(vm.CancelDownloadCommand.CanExecute(song));
         Assert.True(vm.RemoveSongCommand.CanExecute(song));
     });
+
+    [Fact]
+    public Task ClearDownloaded_RemovesOnlyCompletedSongs() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var playlists = new FakePlaylistService();
+        playlists.AddPlaylist(
+            "urlA", "Album A", MakeSong("song1"), MakeSong("song2"), MakeSong("song3"), MakeSong("song4"));
+        var downloads = new FakeDownloadService();
+        downloads.UrlsThatShouldFail.Add("https://youtube.com/watch?v=song3");
+
+        var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+        vm.PlaylistUrl = "urlA";
+        await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+
+        // song1: completed. song2: still downloading. song3: failed. song4: pending (untouched).
+        var run1 = vm.DownloadSongCommand.ExecuteAsync(vm.Songs.Single(s => s.Id == "song1"));
+        await downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song1").WaitAsync(Timeout);
+        downloads.Complete("https://youtube.com/watch?v=song1");
+        await run1.WaitAsync(Timeout);
+
+        var run2 = vm.DownloadSongCommand.ExecuteAsync(vm.Songs.Single(s => s.Id == "song2"));
+        await downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song2").WaitAsync(Timeout);
+
+        await vm.DownloadSongCommand.ExecuteAsync(vm.Songs.Single(s => s.Id == "song3")).WaitAsync(Timeout);
+
+        Assert.Equal(DownloadStatus.Completed, vm.Songs.Single(s => s.Id == "song1").Status);
+        Assert.Equal(DownloadStatus.Downloading, vm.Songs.Single(s => s.Id == "song2").Status);
+        Assert.Equal(DownloadStatus.Failed, vm.Songs.Single(s => s.Id == "song3").Status);
+        Assert.Equal(DownloadStatus.Pending, vm.Songs.Single(s => s.Id == "song4").Status);
+
+        vm.ClearDownloadedCommand.Execute(null);
+
+        Assert.Equal(["song2", "song3", "song4"], vm.Songs.Select(s => s.Id));
+
+        downloads.Complete("https://youtube.com/watch?v=song2");
+        await run2.WaitAsync(Timeout);
+    });
+
+    [Fact]
+    public Task ClearDownloadedCommand_CanExecute_BecomesTrueOnceASongCompletes() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            Assert.False(vm.ClearDownloadedCommand.CanExecute(null));
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            Assert.False(vm.ClearDownloadedCommand.CanExecute(null));
+
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            Assert.True(vm.ClearDownloadedCommand.CanExecute(null));
+
+            vm.ClearDownloadedCommand.Execute(null);
+            Assert.Empty(vm.Songs);
+        });
+
+    [Fact]
+    public Task SelectedAudioFormat_DrivesIsMp3AudioFormatSelected() => AvaloniaTestHelper.RunAsync(async () =>
+    {
+        var vm = new MainViewModel(new FakePlaylistService(), new FakeDownloadService(), new FakeTrackMetadataService());
+
+        // Default format is Mp3.
+        Assert.Equal(AudioFormat.Mp3, vm.SelectedAudioFormat);
+        Assert.True(vm.IsMp3AudioFormatSelected);
+
+        vm.SelectedAudioFormat = AudioFormat.Wav;
+        Assert.False(vm.IsMp3AudioFormatSelected);
+
+        vm.SelectedAudioFormat = AudioFormat.Mp3;
+        Assert.True(vm.IsMp3AudioFormatSelected);
+
+        await Task.CompletedTask;
+    });
+
+    [Fact]
+    public Task Download_WhenWavFormatSelected_PassesWavFormatThrough_ToDownloadService() =>
+        AvaloniaTestHelper.RunAsync(async () =>
+        {
+            // Regression guard: a stray hardcoded AudioFormat.Mp3 anywhere along the DownloadOneAsync
+            // path would silently ignore the user's WAV choice, and nothing else here would catch it.
+            var playlists = new FakePlaylistService();
+            playlists.AddPlaylist("urlA", "Album A", MakeSong("song1"));
+            var downloads = new FakeDownloadService();
+
+            var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
+            vm.PlaylistUrl = "urlA";
+            await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
+            var song = vm.Songs.Single();
+
+            vm.SelectedAudioFormat = AudioFormat.Wav;
+
+            var run = vm.DownloadSongCommand.ExecuteAsync(song);
+            await downloads.WaitUntilStartedAsync(song.Url).WaitAsync(Timeout);
+            downloads.Complete(song.Url);
+            await run.WaitAsync(Timeout);
+
+            Assert.Equal(AudioFormat.Wav, downloads.CompletedCalls.Single().Format);
+        });
 }

@@ -25,13 +25,13 @@ Arch: `sudo pacman -S ffmpeg`<br/>
 - **Find a video** - just open youtube and find a video you want to download and copy it url.
 - **Load to the App** - in the app paced the video's url in the url field at the top of the app, select: *Audio* or *Video* and press press **load**
 - **Sort Through** - know the will list all the available videos in this url. **the app can load hole playlists at once**
-- **Download** - know that all is set just press the **Download all** and watch it do it's magic. you can also download specific videos.<br/> All files are downloaded in the `Music/'Youtube Download'`
+- **Download** - know that all is set just press the **Download all** and watch it do it's magic. you can also download specific videos.<br/> All files are downloaded to `Downloads/Youtube Downloader` - audio goes in the `Music` folder, video goes in the `Video` folder.
 ## Features
 
 - **Playlists or single videos** — paste either kind of URL into the same box. Loading is
   additive, so pasting another URL adds to the existing queue instead of replacing it.
 - **Audio or video downloads**, picked per load:
-  - **Audio** → MP3, selectable bitrate (128/192/256/320 kbps).
+  - **Audio** → MP3 (selectable bitrate: 128/192/256/320 kbps) or WAV (uncompressed).
   - **Video** → MP4, selectable resolution up to the best available (4K/1440p/1080p/720p/480p/360p,
     falling back automatically if a video doesn't offer the exact resolution picked).
 - **Real ID3 tags on audio downloads** — title, artist, album, genre, and cover art. Album/genre/
@@ -39,7 +39,8 @@ Arch: `sudo pacman -S ffmpeg`<br/>
   falling back to YouTube-derived guesses (playlist name as album, video thumbnail as art)
   otherwise.
 - **Per-song control** — download, cancel, or remove any row individually; concurrent downloads are
-  capped so a big playlist doesn't hammer YouTube.
+  capped so a big playlist doesn't hammer YouTube. **Clear Downloaded** clears every finished row
+  out of the queue in one click (doesn't touch the files already saved to disk).
 - **Browser extension companion** (Chrome) — adds a button to YouTube video pages, and to embedded
   YouTube players on other sites, to send a video straight to the app's queue. See
   [`browser-extension/README.md`](browser-extension/README.md).
