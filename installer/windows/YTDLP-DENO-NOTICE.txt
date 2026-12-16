@@ -1,0 +1,12 @@
+This installation of Youtube Downloader bundles two unmodified, separate programs
+that it runs to download from YouTube:
+
+yt-dlp (yt-dlp.exe) -- https://github.com/yt-dlp/yt-dlp
+  yt-dlp's own code is released into the public domain (Unlicense). The Windows
+  executable also contains third-party components, and as a combined work is
+  licensed under the GNU General Public License v3 or later. See
+  yt-dlp-LICENSE.txt and yt-dlp-THIRD-PARTY-LICENSES.txt. Source code for every
+  release: https://github.com/yt-dlp/yt-dlp/releases
+
+Deno (deno.exe) -- https://github.com/denoland/deno
+  MIT License; see deno-LICENSE.txt. Used by yt-dlp to run JavaScript.

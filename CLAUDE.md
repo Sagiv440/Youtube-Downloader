@@ -31,11 +31,32 @@ Run a single test: `dotnet test tests/MusicDownloader.Tests --filter FullyQualif
 Requires `ffmpeg` installed and on `PATH` (used to convert downloaded audio to mp3). Not bundled for `dotnet run`/
 `dotnet build`, Linux, or the raw `publish/win-x64` output — only the Windows installer (see below) bundles it.
 
+Also requires `yt-dlp` plus a JavaScript runtime it can use (Deno or Node.js, on `PATH`). `YtDlpClient` looks for
+yt-dlp in `%LOCALAPPDATA%/Youtube Downloader/tools/`, then next to the app, then on `PATH`. When downloads start
+failing with YouTube errors, update it first (`yt-dlp -U`). The Windows installer bundles both.
+
 ### Environment quirk
 
 Both csproj files set `AllowMissingPrunePackageData=true` and `UseAppHost=false`. Without these, `dotnet restore`
 fails on this SDK/runtime combination (SDK 10.0.110 paired with runtime 10.0.10) with `NETSDK1226` and an apphost
 `NU1101` resolution error. Keep these properties when editing the csproj files or restore will break again.
+
+### Known issue: `dotnet test` can hang on a full run
+
+Running the *entire* `MainViewModelTests` class (or the whole suite) in one `dotnet test` invocation can
+occasionally hang forever partway through, with the process reporting nothing until killed. This is a confirmed
+upstream race condition in `Avalonia.Headless`'s `HeadlessUnitTestSession`
+([Avalonia#21770](https://github.com/AvaloniaUI/Avalonia/issues/21770)): if an exception escapes during a
+dispatched work item's cleanup stage, the session's internal dispatch consumer loop silently dies, and every
+subsequent `AvaloniaTestHelper.RunAsync`-based test dispatched afterward hangs forever with no error reported —
+not specific to any one test, not caused by test ordering, and reproduced with completely different subsets of
+tests hanging on different runs. A fix ([Avalonia#21781](https://github.com/AvaloniaUI/Avalonia/pull/21781)) was
+merged 2026-07-20 and backported to the `12.1.x` branch 2026-07-29, but no NuGet release containing it existed as
+of 2026-08-22 (`Avalonia`/`Avalonia.Headless` were on `12.1.1`, the newest published version, which still exhibits
+the hang) — re-check NuGet for a newer `12.1.x` patch and bump both csproj files' `Avalonia*` package versions in
+lockstep when one ships, which should resolve this outright. Until then, if a full run hangs, either re-run it
+(it's a race, not deterministic) or split it into smaller `--filter FullyQualifiedName~...` batches (non-`MainViewModelTests`
+classes don't use the headless dispatcher at all and are unaffected).
 
 ### Windows installer
 
@@ -59,6 +80,9 @@ before. ffmpeg is GPL-licensed; the installer also carries `ffmpeg-LICENSE.txt` 
 `build.ps1` deliberately fails the build rather than bundling ffmpeg without a LICENSE file if one somehow isn't in
 the downloaded archive.
 
+`build.ps1` also bundles yt-dlp and Deno via `installer/windows/tools/` (gitignored), verifying each against its
+published SHA-256. yt-dlp is re-downloaded on every build so a release never ships a stale one; Deno is cached.
+
 ## Architecture
 
 - **Services/IPlaylistService, PlaylistService** — wraps `YoutubeExplode` to enumerate a playlist's videos (title,
@@ -67,20 +91,21 @@ the downloaded archive.
   `IsVideoUrl` are thin wrappers around YoutubeExplode's `PlaylistId.TryParse` / `VideoId.TryParse`, used by
   `MainViewModel` to decide which load path a pasted URL takes. Interface exists so tests can substitute a fake
   instead of hitting the network.
-- **Services/IDownloadService, DownloadService** — resolves the best stream(s) for a video via `YoutubeExplode`
-  (retrying on `VideoUnavailableException`, since YouTube's bot-detection layer intermittently reports available
-  videos as unavailable), downloads them, and shells out to `ffmpeg` to produce the final file:
+- **Services/YtDlpClient** — runs `yt-dlp` to fetch one stream to a file, reporting progress and returning the codec.
+  Deno is looked up in the same places and passed explicitly. Don't reintroduce in-app stream resolution: a
+  hand-rolled InnerTube client plus hidden-browser PO tokens was tried and kept getting HTTP 403 partway through.
+- **Services/IDownloadService, DownloadService** — downloads the best stream(s) for a video via `YtDlpClient` and
+  shells out to `ffmpeg` to produce the final file:
   - `DownloadAsAudioAsync` takes an `AudioFormat` (`Mp3` or `Wav`). MP3 encodes at the caller-supplied bitrate
     (`-b:a {kbps}k -f mp3`); WAV is uncompressed PCM (`-ar 44100 -ac 2 -c:a pcm_s16le -f wav`, no bitrate — that's a
     lossy-compression concept that doesn't apply to PCM) — verified live for both: real download → TagLib readback
     → independent `ffprobe`, confirming correct codec/sample-rate/tags in each case. Writes ID3 tags
     (title/artist/album/genre/cover art) via TagLibSharp afterward (`WriteTags`).
-  - `DownloadAsVideoAsync` takes a `VideoResolution` cap (`Best` or a specific height); downloads the best matching
-    video-only + audio-only streams separately (preferring mp4/m4a so they can be remuxed with `-c copy`, no
-    re-encode, when both already are — falls back to re-encoding via `libx264`/`aac` when a stream comes back as
-    webm/vp9+opus instead) and muxes them into one `.mp4`.
+  - `DownloadAsVideoAsync` takes a `VideoResolution` cap (`Best` or a specific height); downloads video-only and
+    audio-only streams separately and muxes them into one `.mp4`. h264/av1 video and AAC audio are copied; any other
+    codec is re-encoded (`libx264`/`aac`), decided per stream.
   - Both paths share the same working-file scheme: downloads can run concurrently (see below), so working files are
-    named with a per-call GUID suffix and the public `{name}.{ext}` is only materialized via an atomic `File.Move`
+    named with a per-call GUID (no title: yt-dlp expands `$NAME` in output paths) and the public `{name}.{ext}` is only materialized via an atomic `File.Move`
     once conversion/muxing (and tagging, for audio) fully succeed — never written to directly, so a crash or
     cancellation mid-conversion can't leave a corrupt or half-written file at the public path. Both the ffmpeg
     invocation (`-f mp3`/`-f wav`/`-f mp4`) and, for audio, the TagLib call (`"taglib/mp3"`/`"taglib/wav"` mimetype
@@ -129,10 +154,10 @@ the downloaded archive.
   `CancelDownloadCommand` cancels one song's `CancellationTokenSource` without touching the others.
   `ClearDownloadedCommand` (the "Clear Downloaded" button next to "Download All") removes every `Completed` song
   from `Songs` — same as the per-row Remove button, this only tidies the queue and never deletes the actual
-  downloaded file from disk. Output goes to `~/Downloads/Youtube Downloader/{Music,Video}` depending on
-  `DownloadMode`, computed from `SpecialFolder.UserProfile` — there's no `SpecialFolder.Downloads` in .NET (Windows
-  added that known folder after the original enum shipped and it was never retrofitted), so `%USERPROFILE%\Downloads`
-  / `~/Downloads` is derived manually instead.
+  downloaded file from disk. Output goes to a `Youtube Downloader` subfolder of the OS's Music or Videos library
+  folder depending on `DownloadMode` (`AudioOutputDirectory`/`VideoOutputDirectory`, computed from
+  `SpecialFolder.MyMusic`/`SpecialFolder.MyVideos`) — e.g. `%USERPROFILE%\Music\Youtube Downloader` and
+  `%USERPROFILE%\Videos\Youtube Downloader` on Windows — rather than a shared folder under Downloads.
 - **ViewModels/SongViewModel** — per-row state (thumbnail bitmap, download status/progress, per-song `Album` and
   `DownloadCts`). Exposes computed display strings (`LengthDisplay`, `PublishDateDisplay`, `StatusDisplay`) and
   computed booleans (`CanDownload`, `IsActive`) that drive which of the Download/Cancel/Remove buttons a row shows;

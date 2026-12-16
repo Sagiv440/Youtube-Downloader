@@ -81,12 +81,66 @@ if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffmpegLicense)) {
     Write-Host "Bundled ffmpeg into $ffmpegDir."
 }
 
+# Bundle yt-dlp and Deno (the JavaScript runtime yt-dlp needs); YtDlpClient looks for both next to the
+# app's exe. yt-dlp is downloaded fresh on every build, not cached: YouTube changes often enough that an
+# old copy may not work. Deno is cached under installer/windows/tools/ (gitignored); delete that folder to
+# pull a newer one. Both are checked against the SHA-256 published with the release.
+$toolsDir = Join-Path $PSScriptRoot "tools"
+New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+# Windows PowerShell's progress bar slows large downloads down drastically.
+$ProgressPreference = "SilentlyContinue"
+
+function Get-LatestTag([string]$Repo) {
+    (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -TimeoutSec 60).tag_name
+}
+
+function Assert-Sha256([string]$Path, [string]$ChecksumFile, [string]$Pattern) {
+    $match = [regex]::Match((Get-Content -Raw $ChecksumFile), $Pattern, "IgnoreCase, Multiline")
+    if (-not $match.Success) { throw "No published checksum found for $Path." }
+    if ((Get-FileHash -Algorithm SHA256 $Path).Hash -ne $match.Groups[1].Value) {
+        throw "Checksum mismatch for $Path -- refusing to bundle it."
+    }
+}
+
+$tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("musicdownloader-tools-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+try {
+    $tag = Get-LatestTag "yt-dlp/yt-dlp"
+    Write-Host "Downloading yt-dlp $tag..."
+    $release = "https://github.com/yt-dlp/yt-dlp/releases/download/$tag"
+    $source = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/$tag"
+    Invoke-WebRequest -UseBasicParsing -Uri "$release/yt-dlp.exe" -OutFile "$tempDir\yt-dlp.exe" -TimeoutSec 300
+    Invoke-WebRequest -UseBasicParsing -Uri "$release/SHA2-256SUMS" -OutFile "$tempDir\yt-dlp.sums" -TimeoutSec 60
+    Assert-Sha256 "$tempDir\yt-dlp.exe" "$tempDir\yt-dlp.sums" "^([0-9a-f]{64}) +yt-dlp\.exe\r?$"
+    Invoke-WebRequest -UseBasicParsing -Uri "$source/LICENSE" -OutFile "$toolsDir\yt-dlp-LICENSE.txt" -TimeoutSec 60
+    Invoke-WebRequest -UseBasicParsing -Uri "$source/THIRD_PARTY_LICENSES.txt" -OutFile "$toolsDir\yt-dlp-THIRD-PARTY-LICENSES.txt" -TimeoutSec 60
+    Copy-Item "$tempDir\yt-dlp.exe" "$toolsDir\yt-dlp.exe" -Force
+
+    if (-not (Test-Path "$toolsDir\deno.exe") -or -not (Test-Path "$toolsDir\deno-LICENSE.txt")) {
+        $tag = Get-LatestTag "denoland/deno"
+        Write-Host "Downloading Deno $tag..."
+        $zipName = "deno-x86_64-pc-windows-msvc.zip"
+        $release = "https://github.com/denoland/deno/releases/download/$tag"
+        Invoke-WebRequest -UseBasicParsing -Uri "$release/$zipName" -OutFile "$tempDir\$zipName" -TimeoutSec 300
+        Invoke-WebRequest -UseBasicParsing -Uri "$release/$zipName.sha256sum" -OutFile "$tempDir\deno.sums" -TimeoutSec 60
+        Assert-Sha256 "$tempDir\$zipName" "$tempDir\deno.sums" "\b([0-9a-f]{64})\b"
+        Expand-Archive -Path "$tempDir\$zipName" -DestinationPath "$tempDir\deno" -Force
+        # License last: its presence marks the copy as complete, so an interrupted one isn't reused as cached.
+        Copy-Item "$tempDir\deno\deno.exe" "$toolsDir\deno.exe" -Force
+        Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/denoland/deno/$tag/LICENSE.md" -OutFile "$toolsDir\deno-LICENSE.txt" -TimeoutSec 60
+    }
+}
+finally {
+    Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue
+}
+
 $isccCmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($isccCmd) {
     $iscc = $isccCmd.Source
 } else {
-    $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-    if (Test-Path $candidate) {
+    $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($candidate) {
         $iscc = $candidate
     } else {
         throw "Inno Setup Compiler (ISCC.exe) not found on PATH or in the default install location. Install it from https://jrsoftware.org/isdl.php."

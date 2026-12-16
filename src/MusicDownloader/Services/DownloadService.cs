@@ -3,19 +3,13 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using MusicDownloader.Models;
-using YoutubeExplode;
-using YoutubeExplode.Exceptions;
-using YoutubeExplode.Videos.Streams;
+using YoutubeExplode.Videos;
 
 namespace MusicDownloader.Services;
 
 public sealed class DownloadService : IDownloadService
 {
-    // YouTube's bot-detection layer intermittently (and falsely) reports videos that are actually
-    // available as "unavailable" when fetching the streaming manifest; retrying almost always clears it.
-    private const int MaxManifestAttempts = 4;
-
-    private readonly YoutubeClient _youtube = new();
+    private readonly YtDlpClient _ytDlp = new();
 
     public async Task DownloadAsAudioAsync(
         string videoUrl,
@@ -28,9 +22,7 @@ public sealed class DownloadService : IDownloadService
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
-        var streamManifest = await GetManifestWithRetryAsync(videoUrl, ct);
-        var audioStreamInfo = streamManifest.GetAudioOnlyStreams().GetWithHighestBitrate()
-            ?? throw new InvalidOperationException("No audio stream available for this video.");
+        var videoId = VideoId.Parse(videoUrl).Value;
 
         Directory.CreateDirectory(outputDirectory);
 
@@ -40,15 +32,17 @@ public sealed class DownloadService : IDownloadService
 
         // Downloads now run concurrently (up to MaxConcurrentDownloads), so two different videos that
         // sanitize to the same base name (e.g. identical title/artist, different video IDs) must not
-        // share working files while in flight. Scope the temp/working paths with a unique suffix and
+        // share working files while in flight. Give the temp/working paths a unique name and
         // only materialize finalPath via an atomic move once everything has fully succeeded.
-        var uniqueSuffix = Guid.NewGuid().ToString("N");
-        var tempPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{audioStreamInfo.Container.Name}.tmp");
-        var tempOutputPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{extension}.tmp");
+        // The title is left out of them: yt-dlp expands "$NAME" in its output path as an environment variable.
+        var workName = Guid.NewGuid().ToString("N");
+        var tempPath = Path.Combine(outputDirectory, $"{workName}.source.tmp");
+        var tempOutputPath = Path.Combine(outputDirectory, $"{workName}.{extension}.tmp");
 
         try
         {
-            await _youtube.Videos.Streams.DownloadAsync(audioStreamInfo, tempPath, progress, ct);
+            await _ytDlp.DownloadAsync(videoId, "ba/b", null, "acodec", tempPath, progress, ct);
+            progress?.Report(1);
             // Reuses the same progress instance: once the download above reports 1.0, MainViewModel
             // flips the UI to "Converting" — RunFfmpegAsync then keeps reporting further via ffmpeg's
             // own "time=" output (values > 1) so that state shows live progress instead of sitting frozen.
@@ -58,23 +52,9 @@ public sealed class DownloadService : IDownloadService
         }
         finally
         {
-            if (File.Exists(tempPath))
-                File.Delete(tempPath);
-            if (File.Exists(tempOutputPath))
-                File.Delete(tempOutputPath);
+            DeleteWorkingFiles(outputDirectory, workName);
         }
     }
-
-    // Resolution caps to their target pixel height; Best (unconstrained) has no entry here.
-    private static readonly Dictionary<VideoResolution, int> ResolutionHeights = new()
-    {
-        [VideoResolution.R2160] = 2160,
-        [VideoResolution.R1440] = 1440,
-        [VideoResolution.R1080] = 1080,
-        [VideoResolution.R720] = 720,
-        [VideoResolution.R480] = 480,
-        [VideoResolution.R360] = 360,
-    };
 
     public async Task DownloadAsVideoAsync(
         string videoUrl,
@@ -85,25 +65,20 @@ public sealed class DownloadService : IDownloadService
         IProgress<double>? progress = null,
         CancellationToken ct = default)
     {
-        var streamManifest = await GetManifestWithRetryAsync(videoUrl, ct);
-
-        var videoStreamInfo = SelectVideoStream(streamManifest, resolution);
-        var audioStreamInfo = streamManifest.GetAudioOnlyStreams().Where(s => s.Container == Container.Mp4).GetWithHighestBitrate()
-            ?? streamManifest.GetAudioOnlyStreams().GetWithHighestBitrate()
-            ?? throw new InvalidOperationException("No audio stream available for this video.");
+        var videoId = VideoId.Parse(videoUrl).Value;
 
         Directory.CreateDirectory(outputDirectory);
 
         var safeName = SanitizeFileName(fileNameWithoutExtension);
         var finalPath = Path.Combine(outputDirectory, $"{safeName}.mp4");
 
-        // Same working-file scheme as DownloadAsAudioAsync: unique suffix per call so concurrent
+        // Same working-file scheme as DownloadAsAudioAsync: unique name per call so concurrent
         // downloads that sanitize to the same base name can't collide, atomic move into finalPath
         // only once mux fully succeeds.
-        var uniqueSuffix = Guid.NewGuid().ToString("N");
-        var tempVideoPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{videoStreamInfo.Container.Name}.video.tmp");
-        var tempAudioPath = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.{audioStreamInfo.Container.Name}.audio.tmp");
-        var tempMp4Path = Path.Combine(outputDirectory, $"{safeName}.{uniqueSuffix}.mp4.tmp");
+        var workName = Guid.NewGuid().ToString("N");
+        var tempVideoPath = Path.Combine(outputDirectory, $"{workName}.video.tmp");
+        var tempAudioPath = Path.Combine(outputDirectory, $"{workName}.audio.tmp");
+        var tempMp4Path = Path.Combine(outputDirectory, $"{workName}.mp4.tmp");
 
         try
         {
@@ -111,63 +86,62 @@ public sealed class DownloadService : IDownloadService
             // are typically much larger than audio); the remaining 0.1-1.0 range plus the >=1 check
             // that flips the UI to "Converting" is left for the mux step below.
             var videoProgress = new Progress<double>(p => progress?.Report(p * 0.6));
-            await _youtube.Videos.Streams.DownloadAsync(videoStreamInfo, tempVideoPath, videoProgress, ct);
+            var (videoSelector, videoSort) = BuildVideoFormat(resolution);
+            var videoCodec = await _ytDlp.DownloadAsync(
+                videoId, videoSelector, videoSort, "vcodec", tempVideoPath, videoProgress, ct);
 
             var audioProgress = new Progress<double>(p => progress?.Report(0.6 + p * 0.3));
-            await _youtube.Videos.Streams.DownloadAsync(audioStreamInfo, tempAudioPath, audioProgress, ct);
+            // AAC can go into the mp4 as-is; anything else has to be converted.
+            var audioCodec = await _ytDlp.DownloadAsync(
+                videoId, "ba[acodec^=mp4a]/ba/b", null, "acodec", tempAudioPath, audioProgress, ct);
 
             progress?.Report(1);
             await MuxToMp4Async(tempVideoPath, tempAudioPath, tempMp4Path,
-                reencode: videoStreamInfo.Container != Container.Mp4 || audioStreamInfo.Container != Container.Mp4,
+                copyVideo: videoCodec.StartsWith("avc1", StringComparison.Ordinal)
+                    || videoCodec.StartsWith("av01", StringComparison.Ordinal),
+                copyAudio: audioCodec.StartsWith("mp4a", StringComparison.Ordinal),
                 progress, duration, ct);
             File.Move(tempMp4Path, finalPath, overwrite: true);
         }
         finally
         {
-            if (File.Exists(tempVideoPath))
-                File.Delete(tempVideoPath);
-            if (File.Exists(tempAudioPath))
-                File.Delete(tempAudioPath);
-            if (File.Exists(tempMp4Path))
-                File.Delete(tempMp4Path);
+            DeleteWorkingFiles(outputDirectory, workName);
         }
     }
 
-    // Prefer mp4/m4a streams so the two can be remuxed with "-c copy" (fast, no quality loss).
-    // YoutubeExplode's video-only/audio-only streams aren't capped at 720p the way muxed streams are,
-    // so this gets meaningfully better quality than picking a pre-muxed stream would. When a specific
-    // resolution is requested but this video doesn't actually offer it, falls back to the best quality
-    // the video does have rather than failing outright.
-    private static IVideoStreamInfo SelectVideoStream(StreamManifest streamManifest, VideoResolution resolution)
+    // Matches by prefix because yt-dlp puts its own files next to the output of a fragmented stream
+    // ("<output>.ytdl", "<output>-Frag3") and leaves them behind when it is killed. A failed delete must not
+    // replace the original error/cancellation, or fail a download that already succeeded.
+    internal static void DeleteWorkingFiles(string outputDirectory, string workName)
     {
-        var videoOnly = streamManifest.GetVideoOnlyStreams();
-
-        if (ResolutionHeights.TryGetValue(resolution, out var targetHeight))
+        foreach (var path in Directory.GetFiles(outputDirectory, $"{workName}.*"))
         {
-            var exactMatch = videoOnly.Where(s => s.Container == Container.Mp4 && s.VideoResolution.Height == targetHeight).GetWithHighestVideoQuality()
-                ?? videoOnly.Where(s => s.VideoResolution.Height == targetHeight).GetWithHighestVideoQuality();
-            if (exactMatch is not null)
-                return exactMatch;
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best-effort */ }
         }
-
-        return videoOnly.Where(s => s.Container == Container.Mp4).GetWithHighestVideoQuality()
-            ?? videoOnly.GetWithHighestVideoQuality()
-            ?? throw new InvalidOperationException("No video stream available for this video.");
     }
 
-    private async Task<StreamManifest> GetManifestWithRetryAsync(string videoUrl, CancellationToken ct)
+    // Resolution and frame rate decide first. On a tie, prefer direct mp4 streams (h264/av1), which can be
+    // copied, over vp9, which would need a slow, lossy re-encode.
+    private const string VideoSort = "res,fps,proto,vext,vcodec";
+
+    // Prefers codecs that can be copied into an mp4 at the requested height, then the best quality not
+    // above it. Returns a yt-dlp format selector and an optional sort order.
+    public static (string Selector, string? Sort) BuildVideoFormat(VideoResolution resolution)
     {
-        for (var attempt = 1; ; attempt++)
+        int? height = resolution switch
         {
-            try
-            {
-                return await _youtube.Videos.Streams.GetManifestAsync(videoUrl, ct);
-            }
-            catch (VideoUnavailableException) when (attempt < MaxManifestAttempts)
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2 * attempt), ct);
-            }
-        }
+            VideoResolution.R2160 => 2160,
+            VideoResolution.R1440 => 1440,
+            VideoResolution.R1080 => 1080,
+            VideoResolution.R720 => 720,
+            VideoResolution.R480 => 480,
+            VideoResolution.R360 => 360,
+            _ => null,
+        };
+        return height is { } h
+            ? ($"bv[height={h}][vcodec^=avc1]/bv[height={h}][vcodec^=av01]/bv[height<={h}]/bv/b", VideoSort)
+            : ("bv/b", VideoSort);
     }
 
     private static void WriteTags(string audioPath, AudioFormat format, AudioMetadata metadata)
@@ -230,16 +204,19 @@ public sealed class DownloadService : IDownloadService
         return RunFfmpegAsync(args, progress, duration, ct);
     }
 
-    // reencode: true re-encodes to h264/aac (needed when a source stream isn't already mp4-native,
-    // e.g. the webm/vp9+opus streams YoutubeExplode falls back to when no mp4 stream is available at
-    // that quality); false does a fast "-c copy" remux with no quality loss or re-encode time.
+    // Streams already in an mp4-friendly codec are copied (fast, lossless); others (vp9, opus) are
+    // re-encoded to h264/aac for player compatibility.
     private static Task MuxToMp4Async(
-        string videoPath, string audioPath, string outputPath, bool reencode,
+        string videoPath, string audioPath, string outputPath, bool copyVideo, bool copyAudio,
         IProgress<double>? progress, TimeSpan? duration, CancellationToken ct)
     {
-        var codecArgs = reencode
-            ? new[] { "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k" }
-            : new[] { "-c:v", "copy", "-c:a", "copy" };
+        string[] codecArgs =
+        [
+            // Explicit mapping: a muxed fallback stream would bring its own audio along.
+            "-map", "0:v:0", "-map", "1:a:0",
+            .. copyVideo ? new[] { "-c:v", "copy" } : ["-c:v", "libx264", "-preset", "veryfast"],
+            .. copyAudio ? new[] { "-c:a", "copy" } : ["-c:a", "aac", "-b:a", "192k"],
+        ];
 
         var args = new[] { "-y", "-nostdin", "-i", videoPath, "-i", audioPath }
             .Concat(codecArgs)
@@ -281,6 +258,8 @@ public sealed class DownloadService : IDownloadService
         catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch { /* best-effort */ }
+            // Wait for it to be gone so the caller can delete the partial file.
+            try { await process.WaitForExitAsync(CancellationToken.None); } catch { /* best-effort */ }
             // Observe stderrTask so its (expected) fault from the killed process doesn't surface as an
             // unobserved task exception later.
             try { await stderrTask; } catch { /* best-effort */ }

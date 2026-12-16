@@ -132,7 +132,6 @@ public class MainViewModelTests
     [Fact]
     public Task DownloadAll_LimitsConcurrencyToTwo() => AvaloniaTestHelper.RunAsync(async () =>
     {
-        Console.WriteLine("T0 start " + Environment.CurrentManagedThreadId);
         var playlists = new FakePlaylistService();
         playlists.AddPlaylist(
             "urlA", "Album A", MakeSong("song1"), MakeSong("song2"), MakeSong("song3"));
@@ -140,41 +139,36 @@ public class MainViewModelTests
 
         var vm = new MainViewModel(playlists, downloads, new FakeTrackMetadataService());
         vm.PlaylistUrl = "urlA";
-        Console.WriteLine("T1 before load " + Environment.CurrentManagedThreadId);
         await vm.LoadPlaylistCommand.ExecuteAsync(null).WaitAsync(Timeout);
-        Console.WriteLine("T2 after load " + Environment.CurrentManagedThreadId);
 
         var run = vm.DownloadAllCommand.ExecuteAsync(null);
-        Console.WriteLine("T3 after ExecuteAsync call " + Environment.CurrentManagedThreadId);
 
         await Task.WhenAll(
             downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song1"),
             downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song2")).WaitAsync(Timeout);
-        Console.WriteLine("T4 after first two started " + Environment.CurrentManagedThreadId);
 
-        // Give a well-behaved implementation a moment to (incorrectly) start the third download, if it were
-        // going to; the semaphore should be holding it back.
+        // The semaphore(2) only frees a slot via an explicit Release(), which only happens once a
+        // download's fake gate is completed below -- so once song1/song2 have both demonstrably started
+        // (proving they already hold the only two slots), song3's WaitAsync call must already be
+        // synchronously blocked on the semaphore with no way to have proceeded, checkable immediately
+        // with no race/grace-period needed. (Deliberately not using Task.WhenAny(task, Task.Delay(...))
+        // or a `.WaitAsync(TimeSpan)` expected to time out here: under Avalonia.Headless's dispatcher in
+        // this test host, a Task whose completion is driven by a timer -- Task.Delay, or WaitAsync's own
+        // internal timeout -- never resumes its continuation, reproduced in isolation; only
+        // TaskCompletionSource-driven completions (as used throughout this fake) do.)
         var thirdStarted = downloads.WaitUntilStartedAsync("https://youtube.com/watch?v=song3");
-        var wonRace = await Task.WhenAny(thirdStarted, Task.Delay(TimeSpan.FromMilliseconds(200)));
-        Console.WriteLine("T5 after race " + Environment.CurrentManagedThreadId);
-        Assert.NotSame(thirdStarted, wonRace);
+        Assert.False(thirdStarted.IsCompleted);
         Assert.Equal(2, downloads.ActiveCount);
-        Console.WriteLine("T6 asserted active count " + Environment.CurrentManagedThreadId);
 
         downloads.Complete("https://youtube.com/watch?v=song1");
-        Console.WriteLine("T7 completed song1, awaiting third " + Environment.CurrentManagedThreadId);
         await thirdStarted.WaitAsync(Timeout);
-        Console.WriteLine("T8 third started " + Environment.CurrentManagedThreadId);
 
         downloads.Complete("https://youtube.com/watch?v=song2");
         downloads.Complete("https://youtube.com/watch?v=song3");
-        Console.WriteLine("T9 completed 2 and 3, awaiting run " + Environment.CurrentManagedThreadId);
         await run.WaitAsync(Timeout);
-        Console.WriteLine("T10 run finished " + Environment.CurrentManagedThreadId);
 
         Assert.Equal(2, downloads.MaxObservedConcurrency);
         Assert.All(vm.Songs, s => Assert.Equal(DownloadStatus.Completed, s.Status));
-        Console.WriteLine("T11 done");
     });
 
     [Fact]

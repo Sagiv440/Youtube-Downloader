@@ -10,6 +10,7 @@ Here is an app that can download whatever video you want and convert it to whate
 Go to the release page and download the Windows setup file [**here**](https://github.com/Sagiv440/Youtube-Downloader/releases). This will auto-install the app onto your computer.<br/>
 If you want to install the app manually, you will need to install [**ffmpeg**](https://ffmpeg.org)<br/>
 - launch **PowerShell** as Administrator and run `winget install ffmpeg`
+- also install [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) and [**Deno**](https://deno.com) (or Node.js), which handle the YouTube download itself
 - download and run the Windows binary.
 
 
@@ -18,6 +19,7 @@ If you want to install the app manually, you will need to install [**ffmpeg**](h
 Ubuntu: `sudo apt install ffmpeg`<br/>
 Fedora: `sudo dnf install ffmpeg`<br/>
 Arch: `sudo pacman -S ffmpeg`<br/>
+- also install an up-to-date [**yt-dlp**](https://github.com/yt-dlp/yt-dlp) and [**Deno**](https://deno.com) (or Node.js), which handle the YouTube download itself<br/>
 - then download the latest Linux release binary [**here**](https://github.com/Sagiv440/Youtube-Downloader/releases).
 
 
@@ -25,7 +27,7 @@ Arch: `sudo pacman -S ffmpeg`<br/>
 - **Find a video** - just open YouTube and find a video you want to download and copy its URL.
 - **Load to the App** - in the app, paste the video's URL in the URL field at the top of the app, select *Audio* or *Video*, and press **Load**
 - **Sort Through** - now it will list all the available videos in this URL. **The app can load whole playlists at once**
-- **Download** - now that all is set just press **Download all** and watch it do its magic. You can also download specific videos.<br/> All files are downloaded to `Downloads/Youtube Downloader` - audio goes in the `Music` folder, video goes in the `Video` folder.
+- **Download** - now that all is set just press **Download all** and watch it do its magic. You can also download specific videos.<br/> Audio downloads go to `Music/Youtube Downloader`, video downloads go to `Videos/Youtube Downloader`.
 
 ## What can it do ?
 ### Audio

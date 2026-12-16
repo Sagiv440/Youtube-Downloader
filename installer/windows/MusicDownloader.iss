@@ -1,8 +1,8 @@
 ; Inno Setup script for Youtube Downloader.
 ; Compile with the Inno Setup Compiler (ISCC.exe): https://jrsoftware.org/isdl.php
 ; Expects a self-contained single-file win-x64 publish to already exist at ..\..\publish\win-x64,
-; and a bundled ffmpeg.exe (+ LICENSE) to already exist at .\ffmpeg\ -- build.ps1 produces both in
-; one step (downloading the ffmpeg build the first time it's run).
+; a bundled ffmpeg.exe (+ LICENSE) at .\ffmpeg\, and yt-dlp.exe + deno.exe (+ licenses) at .\tools\ --
+; build.ps1 produces all of it in one step.
 
 #define MyAppName "Youtube Downloader"
 #ifndef MyAppVersion
@@ -13,6 +13,7 @@
 #define MyAppIcon "..\..\src\MusicDownloader\Assets\play.ico"
 #define PublishDir "..\..\publish\win-x64"
 #define FfmpegDir "ffmpeg"
+#define ToolsDir "tools"
 
 [Setup]
 AppId={{4A6C1F2E-6C9B-4C8A-9B2E-7B1D6E9F3C21}
@@ -57,6 +58,11 @@ Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignorever
 Source: "{#FfmpegDir}\ffmpeg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#FfmpegDir}\LICENSE"; DestDir: "{app}"; DestName: "ffmpeg-LICENSE.txt"; Flags: ignoreversion
 Source: "FFMPEG-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
+; yt-dlp does the YouTube downloading and needs Deno to run; YtDlpClient looks for both next to the exe.
+Source: "{#ToolsDir}\yt-dlp.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ToolsDir}\deno.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ToolsDir}\*.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "YTDLP-DENO-NOTICE.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

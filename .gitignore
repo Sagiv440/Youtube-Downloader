@@ -7,6 +7,7 @@
 *.zip
 /installer/windows/output/
 /installer/windows/ffmpeg/
+/installer/windows/tools/
 
 # Visual Studio / Rider / VS Code local state
 .vs/
@@ -26,3 +27,4 @@ packages/
 .DS_Store
 Thumbs.db
 Desktop.ini
+/Metrolist-main

@@ -93,22 +93,20 @@ public partial class MainViewModel : ViewModelBase
 
     public ObservableCollection<SongViewModel> Songs { get; } = new();
 
-    // .NET has no SpecialFolder.Downloads (Windows added the "Downloads" known folder after the
-    // original SpecialFolder enum shipped and it was never retrofitted), so the platform's Downloads
-    // folder is derived from the user's home directory instead — the standard default location on
-    // both Windows (%USERPROFILE%\Downloads) and Linux (~/Downloads) alike. SpecialFolderOption.Create
-    // matters here, not just cosmetically: without it, GetFolderPath silently returns "" (not a
-    // best-effort guess) whenever the target folder doesn't currently exist on disk (e.g. a stale/
-    // unmounted $HOME) — verified live — which would turn BaseOutputDirectory into a relative path and
-    // send every download to whatever the process's working directory happens to be, silently. Same
-    // option the old MyMusic-based path used, for the same reason.
-    private static readonly string BaseOutputDirectory = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile, Environment.SpecialFolderOption.Create),
-        "Downloads", "Youtube Downloader");
+    // Each mode gets its own subfolder under the OS's actual Music/Videos library folder (not a
+    // shared "Downloads/Youtube Downloader" dumping ground) so downloads show up where a music/video
+    // library tool would look for them. SpecialFolderOption.Create matters here, not just
+    // cosmetically: without it, GetFolderPath silently returns "" (not a best-effort guess) whenever
+    // the target folder doesn't currently exist on disk (e.g. a stale/unmounted $HOME) — verified
+    // live — which would turn these into relative paths and send every download to whatever the
+    // process's working directory happens to be, silently.
+    public static string AudioOutputDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyMusic, Environment.SpecialFolderOption.Create),
+        "Youtube Downloader");
 
-    public static string AudioOutputDirectory { get; } = Path.Combine(BaseOutputDirectory, "Music");
-
-    public static string VideoOutputDirectory { get; } = Path.Combine(BaseOutputDirectory, "Video");
+    public static string VideoOutputDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.MyVideos, Environment.SpecialFolderOption.Create),
+        "Youtube Downloader");
 
     public bool HasSongs => Songs.Count > 0;
 
