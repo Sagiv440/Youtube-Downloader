@@ -139,5 +139,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v${RELEASE_VERSION#v}"
-          gh release create "$tag" dist/* --repo "${{ github.repository }}" --draft \
+          # Artifacts keep their folder structure (the installer arrives under dist/installer/windows/output/),
+          # so pass every file rather than the top-level entries of dist/.
+          mapfile -t files < <(find dist -type f)
+          printf 'Attaching: %s\n' "${files[@]}"
+          gh release create "$tag" "${files[@]}" --repo "${{ github.repository }}" --draft \
             --title "$tag" --target "${{ github.sha }}" --generate-notes
