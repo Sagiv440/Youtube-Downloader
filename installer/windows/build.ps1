@@ -91,7 +91,10 @@ New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 $ProgressPreference = "SilentlyContinue"
 
 function Get-LatestTag([string]$Repo) {
-    (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -TimeoutSec 60).tag_name
+    # On GitHub Actions, authenticate: anonymous API calls from shared runners hit the rate limit.
+    $headers = @{}
+    if ($env:GITHUB_TOKEN) { $headers.Authorization = "Bearer $env:GITHUB_TOKEN" }
+    (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers $headers -TimeoutSec 60).tag_name
 }
 
 function Assert-Sha256([string]$Path, [string]$ChecksumFile, [string]$Pattern) {

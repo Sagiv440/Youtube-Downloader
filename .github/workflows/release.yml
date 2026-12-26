@@ -1,0 +1,140 @@
+# Builds the Windows installer, the Windows and Linux zips and the Chrome extension zip, then creates a
+# DRAFT GitHub release with them. Review the draft on the Releases page and publish it by hand.
+#
+# Start it by pushing a version tag (git tag v1.5.0 && git push origin v1.5.0), or from the Actions tab
+# ("Run workflow"), entering the version.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, without the v (e.g. 1.5.0)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check version
+        id: version
+        shell: pwsh
+        run: |
+          $version = "$env:VERSION".TrimStart("v")
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Version '$version' is not in the form 1.2.3." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      # MainViewModelTests are left out: they can hang under Avalonia.Headless (see CLAUDE.md).
+      - name: Test
+        run: dotnet test tests/MusicDownloader.Tests --filter "FullyQualifiedName!~MainViewModelTests"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      # Publishes publish/win-x64 and bundles ffmpeg, yt-dlp and Deno into the installer.
+      - name: Build installer
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: .\installer\windows\build.ps1 -Version ${{ steps.version.outputs.version }}
+
+      - name: Zip Windows build
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          Get-ChildItem publish/win-x64 -Filter *.pdb | Remove-Item
+          Compress-Archive -Path publish/win-x64 -DestinationPath "YoutubeDownloader-$v-win-x64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            installer/windows/output/YoutubeDownloaderSetup-${{ steps.version.outputs.version }}.exe
+            YoutubeDownloader-${{ steps.version.outputs.version }}-win-x64.zip
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check version
+        id: version
+        run: |
+          version="${VERSION#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version '$version' is not in the form 1.2.3."; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        run: >-
+          dotnet publish src/MusicDownloader/MusicDownloader.csproj -c Release -r linux-x64 --self-contained
+          -p:PublishSingleFile=true -p:UseAppHost=true -p:DebugType=none -o publish/linux-x64
+
+      # zip keeps the executable bit, so the binary runs straight after unzipping.
+      - name: Zip Linux build and browser extension
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          rm -f publish/linux-x64/*.pdb
+          (cd publish && zip -r "../YoutubeDownloader-$v-linux-x64.zip" linux-x64)
+          (cd browser-extension && zip -r ../YoutubeDownloader-Chrome-extension.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          if-no-files-found: error
+          path: |
+            YoutubeDownloader-${{ steps.version.outputs.version }}-linux-x64.zip
+            YoutubeDownloader-Chrome-extension.zip
+
+  release:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Created as a draft. When run from the Actions tab, the tag is created on publish at this commit.
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${VERSION#v}"
+          gh release create "$tag" dist/* --repo "${{ github.repository }}" --draft \
+            --title "$tag" --target "${{ github.sha }}" --generate-notes
