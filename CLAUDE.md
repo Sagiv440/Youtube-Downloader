@@ -41,6 +41,9 @@ Both csproj files set `AllowMissingPrunePackageData=true` and `UseAppHost=false`
 fails on this SDK/runtime combination (SDK 10.0.110 paired with runtime 10.0.10) with `NETSDK1226` and an apphost
 `NU1101` resolution error. Keep these properties when editing the csproj files or restore will break again.
 
+`global.json` pins the SDK to .NET 10 (any 10.0.x feature band). GitHub's runners also carry .NET 11 preview SDKs,
+which `dotnet` would otherwise pick and under which restore fails (`MSB4181: RestoreTask returned false`).
+
 ### Known issue: `dotnet test` can hang on a full run
 
 Running the *entire* `MainViewModelTests` class (or the whole suite) in one `dotnet test` invocation can
