@@ -41,8 +41,11 @@ Both csproj files set `AllowMissingPrunePackageData=true` and `UseAppHost=false`
 fails on this SDK/runtime combination (SDK 10.0.110 paired with runtime 10.0.10) with `NETSDK1226` and an apphost
 `NU1101` resolution error. Keep these properties when editing the csproj files or restore will break again.
 
-`global.json` pins the SDK to .NET 10 (any 10.0.x feature band). GitHub's runners also carry .NET 11 preview SDKs,
-which `dotnet` would otherwise pick and under which restore fails (`MSB4181: RestoreTask returned false`).
+`global.json` pins the SDK to .NET 10 (any 10.0.x feature band); GitHub's runners also carry newer SDKs.
+
+Never set an environment variable named `VERSION` (or `Version`) around a build: MSBuild reads environment
+variables as properties, so a value like `v1.5.0` becomes the package version and restore fails, on CI only with an
+unhelpful `MSB4181: RestoreTask returned false but did not log an error`. The release workflow uses `RELEASE_VERSION`.
 
 ### Known issue: `dotnet test` can hang on a full run
 
